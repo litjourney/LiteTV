@@ -18,9 +18,10 @@ android {
 
     signingConfigs {
         release {
-            // 从 gradle.properties 读取签名配置；相对路径按项目根目录解析，
+            // 从 gradle.properties 或 CI -P 参数读取签名配置；相对路径按项目根目录解析，
             // 否则 file() 会解析到 app/ 下而找不到 keystore。
-            storeFile rootProject.file(findProperty('RELEASE_KEYSTORE_PATH') ?: 'keystore/litetv.keystore')
+            def keystorePath = findProperty('RELEASE_KEYSTORE_PATH') ?: 'keystore/litetv.keystore'
+            storeFile rootProject.file(keystorePath)
             storePassword findProperty('RELEASE_KEYSTORE_PASSWORD')
             keyAlias findProperty('RELEASE_KEY_ALIAS')
             keyPassword findProperty('RELEASE_KEY_PASSWORD')
@@ -37,7 +38,16 @@ android {
             shrinkResources true
             debuggable false
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
-            signingConfig signingConfigs.release
+            def releaseStore = signingConfigs.release.storeFile
+            def hasReleaseSigning = releaseStore != null && releaseStore.exists()
+                    && findProperty('RELEASE_KEYSTORE_PASSWORD')
+                    && findProperty('RELEASE_KEY_ALIAS')
+                    && findProperty('RELEASE_KEY_PASSWORD')
+            if (hasReleaseSigning) {
+                signingConfig signingConfigs.release
+            } else if (findProperty('ALLOW_DEBUG_RELEASE_SIGNING')?.toString()?.toBoolean()) {
+                signingConfig signingConfigs.debug
+            }
         }
     }
 

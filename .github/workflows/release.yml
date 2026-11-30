@@ -1,0 +1,266 @@
+name: Android Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version_name:
+        description: 'Version name without leading v (e.g. 1.8.0). Leave empty for dev snapshot.'
+        required: false
+        default: ''
+        type: string
+      version_code:
+        description: 'Optional positive integer versionCode (auto-calculated from semver if empty).'
+        required: false
+        default: ''
+        type: string
+      publish_release:
+        description: 'Publish a GitHub Release (requires a semver version_name such as 1.8.0).'
+        required: false
+        default: false
+        type: boolean
+      prerelease:
+        description: 'Mark GitHub Release as pre-release.'
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build & Publish Release APKs
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Resolve version metadata
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          GITHUB_SHA_VAL: ${{ github.sha }}
+          RUN_NUMBER_VAL: ${{ github.run_number }}
+          INPUT_VERSION_NAME: ${{ inputs.version_name }}
+          INPUT_VERSION_CODE: ${{ inputs.version_code }}
+          INPUT_PUBLISH_RELEASE: ${{ inputs.publish_release }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+        run: |
+          SHORT_SHA="${GITHUB_SHA_VAL:0:7}"
+          PUBLISH_RELEASE="false"
+          IS_PRERELEASE="false"
+
+          if [ "$EVENT_NAME" = "push" ]; then
+            RELEASE_TAG="$REF_NAME"
+            VERSION_NAME="${RELEASE_TAG#v}"
+            PUBLISH_RELEASE="true"
+            if [[ "$VERSION_NAME" == *-* ]]; then
+              IS_PRERELEASE="true"
+            fi
+          else
+            RAW_NAME="${INPUT_VERSION_NAME#v}"
+            if [ -n "$RAW_NAME" ]; then
+              VERSION_NAME="$RAW_NAME"
+              RELEASE_TAG="v${VERSION_NAME}"
+            else
+              if [ "$INPUT_PUBLISH_RELEASE" = "true" ]; then
+                echo "error: version_name is required when publish_release=true" >&2
+                exit 1
+              fi
+              VERSION_NAME="dev-${SHORT_SHA}"
+              RELEASE_TAG="v${VERSION_NAME}"
+            fi
+            if [ "$INPUT_PUBLISH_RELEASE" = "true" ]; then
+              PUBLISH_RELEASE="true"
+            fi
+            if [ "$INPUT_PRERELEASE" = "true" ] || [[ "$VERSION_NAME" == *-* ]]; then
+              IS_PRERELEASE="true"
+            fi
+          fi
+
+          if [ -n "$INPUT_VERSION_CODE" ]; then
+            VERSION_CODE="$INPUT_VERSION_CODE"
+          elif [[ "$VERSION_NAME" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+) ]]; then
+            MAJOR="${BASH_REMATCH[1]}"
+            MINOR="${BASH_REMATCH[2]}"
+            PATCH="${BASH_REMATCH[3]}"
+            VERSION_CODE="$((10#$MAJOR * 10000 + 10#$MINOR * 100 + 10#$PATCH))"
+          else
+            VERSION_CODE="$((10000 + RUN_NUMBER_VAL))"
+          fi
+
+          if ! [[ "$VERSION_CODE" =~ ^[0-9]+$ ]] || [ "$VERSION_CODE" -le 0 ]; then
+            echo "error: invalid version_code '${VERSION_CODE}'" >&2
+            exit 1
+          fi
+
+          {
+            echo "VERSION_NAME=${VERSION_NAME}"
+            echo "VERSION_CODE=${VERSION_CODE}"
+            echo "RELEASE_TAG=${RELEASE_TAG}"
+            echo "PUBLISH_RELEASE=${PUBLISH_RELEASE}"
+            echo "IS_PRERELEASE=${IS_PRERELEASE}"
+          } >> "$GITHUB_ENV"
+
+          echo "Resolved release: tag=${RELEASE_TAG}, versionName=${VERSION_NAME}, versionCode=${VERSION_CODE}, publish=${PUBLISH_RELEASE}, prerelease=${IS_PRERELEASE}"
+
+      - name: Configure Gradle properties and signing
+        env:
+          KEYSTORE_B64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: |
+          cat > gradle.properties <<EOF
+          android.useAndroidX=true
+          org.gradle.jvmargs=-Xmx2048m
+          org.gradle.parallel=true
+          org.gradle.caching=true
+          APP_VERSION_NAME=${VERSION_NAME}
+          APP_VERSION_CODE=${VERSION_CODE}
+          EOF
+
+          if [ -n "$KEYSTORE_B64" ] && [ -n "$KEYSTORE_PASS" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASS" ]; then
+            KEYSTORE_FILE="${RUNNER_TEMP}/litetv-release.keystore"
+            printf '%s' "$KEYSTORE_B64" | tr -d '\r\n ' | base64 --decode > "$KEYSTORE_FILE"
+            echo "SIGNING_MODE=release" >> "$GITHUB_ENV"
+            echo "ORG_GRADLE_PROJECT_RELEASE_KEYSTORE_PATH=${KEYSTORE_FILE}" >> "$GITHUB_ENV"
+            echo "Using release signing keystore from GitHub Secrets."
+          else
+            echo "SIGNING_MODE=debug-fallback" >> "$GITHUB_ENV"
+            echo "ORG_GRADLE_PROJECT_ALLOW_DEBUG_RELEASE_SIGNING=true" >> "$GITHUB_ENV"
+            echo "::warning::Release signing secrets are not fully configured; falling back to debug keystore signing for this build."
+          fi
+
+      - name: Run unit tests
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:testDebugUnitTest --stacktrace
+
+      - name: Build Release APKs
+        env:
+          ORG_GRADLE_PROJECT_RELEASE_KEYSTORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
+          ORG_GRADLE_PROJECT_RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          ORG_GRADLE_PROJECT_RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: ./gradlew :app:assembleRelease --stacktrace
+
+      - name: Package APKs, checksums and update.json
+        run: |
+          mkdir -p dist
+          for abi in arm64-v8a armeabi-v7a x86_64 x86; do
+            src="app/build/outputs/apk/release/app-${abi}-release.apk"
+            dst="dist/LiteTV-v${VERSION_NAME}-${abi}.apk"
+            cp "$src" "$dst"
+          done
+
+          (cd dist && sha256sum LiteTV-*.apk > SHA256SUMS.txt)
+
+          NOTES_FILE="${RUNNER_TEMP}/release-notes.md"
+          PREV_TAG="$(git describe --tags --abbrev=0 HEAD^ 2>/dev/null || true)"
+          if [ -n "$PREV_TAG" ]; then
+            git log --no-merges --pretty=format:'- %s' "${PREV_TAG}..HEAD" > "$NOTES_FILE"
+          else
+            git log --no-merges -n 8 --pretty=format:'- %s' HEAD > "$NOTES_FILE"
+          fi
+
+          chmod +x scripts/make-update-json.sh
+          ./scripts/make-update-json.sh "$VERSION_NAME" "$VERSION_CODE" dist "$RELEASE_TAG" "$NOTES_FILE"
+
+          if [ -f app/build/outputs/mapping/release/mapping.txt ]; then
+            cp app/build/outputs/mapping/release/mapping.txt "dist/mapping-v${VERSION_NAME}.txt"
+          fi
+          ls -lh dist
+
+      - name: Upload Release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: litetv-release-v${{ env.VERSION_NAME }}
+          path: dist/
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: env.PUBLISH_RELEASE == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          ASSETS=(
+            "dist/LiteTV-v${VERSION_NAME}-arm64-v8a.apk"
+            "dist/LiteTV-v${VERSION_NAME}-armeabi-v7a.apk"
+            "dist/LiteTV-v${VERSION_NAME}-x86_64.apk"
+            "dist/LiteTV-v${VERSION_NAME}-x86.apk"
+            "dist/update.json"
+            "dist/SHA256SUMS.txt"
+          )
+
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" "${ASSETS[@]}" --clobber
+          else
+            CREATE_ARGS=(
+              "$RELEASE_TAG"
+              "${ASSETS[@]}"
+              --title "LiteTV ${RELEASE_TAG}"
+              --generate-notes
+            )
+            if ! git rev-parse -q --verify "refs/tags/${RELEASE_TAG}" >/dev/null; then
+              CREATE_ARGS+=(--target "$GITHUB_SHA")
+            fi
+            if [ "$IS_PRERELEASE" = "true" ]; then
+              CREATE_ARGS+=(--prerelease)
+            fi
+            if [ "$SIGNING_MODE" != "release" ]; then
+              CREATE_ARGS+=(--notes "Built with fallback debug signing because release signing secrets are not configured yet.")
+            fi
+            gh release create "${CREATE_ARGS[@]}"
+          fi
+
+      - name: Clean up temporary keystore
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/litetv-release.keystore"
+
+      - name: Write job summary
+        if: always()
+        run: |
+          {
+            echo "### LiteTV Release Build (\`${RELEASE_TAG}\`)"
+            echo "- **versionName**: \`${VERSION_NAME}\`"
+            echo "- **versionCode**: \`${VERSION_CODE}\`"
+            echo "- **Signing**: \`${SIGNING_MODE}\`"
+            echo "- **Published GitHub Release**: \`${PUBLISH_RELEASE}\`"
+            if [ "$SIGNING_MODE" != "release" ]; then
+              echo ""
+              echo "> [!WARNING]"
+              echo "> Release signing secrets (\`RELEASE_KEYSTORE_BASE64\`, \`RELEASE_KEYSTORE_PASSWORD\`, \`RELEASE_KEY_ALIAS\`, \`RELEASE_KEY_PASSWORD\`) are not configured; APKs were signed with the debug keystore."
+            fi
+            if [ -d dist ]; then
+              echo ""
+              echo "| File | Size |"
+              echo "| --- | ---: |"
+              for f in dist/LiteTV-*.apk dist/update.json dist/SHA256SUMS.txt; do
+                [ -f "$f" ] || continue
+                name="$(basename "$f")"
+                size="$(stat -c %s "$f")"
+                echo "| \`${name}\` | ${size} bytes |"
+              done
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"

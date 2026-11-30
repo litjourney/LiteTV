@@ -1,0 +1,121 @@
+name: Android CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    name: Test & Build Debug APKs
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Configure Gradle properties
+        env:
+          GITHUB_SHA_VAL: ${{ github.sha }}
+          RUN_NUMBER_VAL: ${{ github.run_number }}
+        run: |
+          SHORT_SHA="${GITHUB_SHA_VAL:0:7}"
+          VERSION_NAME="dev-${SHORT_SHA}"
+          VERSION_CODE="$((10000 + RUN_NUMBER_VAL))"
+          {
+            echo "VERSION_NAME=${VERSION_NAME}"
+            echo "VERSION_CODE=${VERSION_CODE}"
+            echo "SHORT_SHA=${SHORT_SHA}"
+          } >> "$GITHUB_ENV"
+
+          cat > gradle.properties <<EOF
+          android.useAndroidX=true
+          org.gradle.jvmargs=-Xmx2048m
+          org.gradle.parallel=true
+          org.gradle.caching=true
+          APP_VERSION_NAME=${VERSION_NAME}
+          APP_VERSION_CODE=${VERSION_CODE}
+          EOF
+
+      - name: Run unit tests
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:testDebugUnitTest --stacktrace
+
+      - name: Build Debug APKs
+        run: ./gradlew :app:assembleDebug --stacktrace
+
+      - name: Stage Debug APKs
+        run: |
+          mkdir -p dist-debug
+          for abi in arm64-v8a armeabi-v7a x86_64 x86; do
+            src="app/build/outputs/apk/debug/app-${abi}-debug.apk"
+            dst="dist-debug/LiteTV-debug-${SHORT_SHA}-${abi}.apk"
+            cp "$src" "$dst"
+          done
+          (cd dist-debug && sha256sum LiteTV-*.apk > SHA256SUMS.txt)
+          ls -lh dist-debug
+
+      - name: Upload Debug APKs
+        uses: actions/upload-artifact@v4
+        with:
+          name: litetv-debug-apks-${{ env.SHORT_SHA }}
+          path: dist-debug/
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: Upload JUnit test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: litetv-unit-test-reports-${{ env.SHORT_SHA }}
+          path: app/build/reports/tests/testDebugUnitTest/
+          retention-days: 7
+          if-no-files-found: ignore
+
+      - name: Write job summary
+        if: always()
+        run: |
+          python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import glob, os, xml.etree.ElementTree as ET
+
+          suites = tests = failures = errors = skipped = 0
+          for p in sorted(glob.glob("app/build/test-results/testDebugUnitTest/TEST-*.xml")):
+              root = ET.parse(p).getroot()
+              suites += 1
+              tests += int(root.attrib.get("tests", 0))
+              failures += int(root.attrib.get("failures", 0))
+              errors += int(root.attrib.get("errors", 0))
+              skipped += int(root.attrib.get("skipped", 0))
+
+          print(f"### LiteTV CI Summary (`{os.environ.get('VERSION_NAME', '')}`)")
+          print(f"- **Unit tests**: {suites} suites, {tests} tests ({failures} failed, {errors} errors, {skipped} skipped)")
+          if os.path.isdir("dist-debug"):
+              print("\n| Artifact | Size |")
+              print("| --- | ---: |")
+              for name in sorted(os.listdir("dist-debug")):
+                  if name.endswith(".apk"):
+                      size_mb = os.path.getsize(os.path.join("dist-debug", name)) / (1024 * 1024)
+                      print(f"| `{name}` | {size_mb:.2f} MB |")
+          PY

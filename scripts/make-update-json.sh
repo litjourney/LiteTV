@@ -56,8 +56,11 @@ fi
 [ -d "$APK_DIR" ] || { echo "error: no such directory: $APK_DIR" >&2; exit 1; }
 command -v python3 >/dev/null || { echo "error: python3 is required" >&2; exit 1; }
 
-SLUG="$(git config --get remote.origin.url 2>/dev/null \
-    | sed -E 's#(git@|https://)github\.com[:/]##; s#\.git$##')"
+SLUG="${GITHUB_REPOSITORY:-}"
+if [ -z "$SLUG" ]; then
+    SLUG="$(git config --get remote.origin.url 2>/dev/null \
+        | sed -E 's#^(git@|https://([^@]+@)?)github\.com[:/]##; s#\.git$##')"
+fi
 [ -n "$SLUG" ] || SLUG="$DEFAULT_SLUG"
 
 file_size() {
