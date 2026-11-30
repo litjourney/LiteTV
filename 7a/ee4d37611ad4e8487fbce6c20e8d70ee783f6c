@@ -1,0 +1,26 @@
+app/src/main/java/com/cabletv/player/App.java
+  h_a00a85d011fd79 6-7,10,14-19,33-34,36-43,50-73
+app/src/main/java/com/cabletv/player/util/TlsGlideUrlLoader.java
+  h_a00a85d011fd79 1-167
+app/src/test/java/com/cabletv/player/player/ExoRetryAndErrorPolicyTest.java
+  h_a00a85d011fd79 1-248
+player/src/main/java/xyz/doikki/videoplayer/exo/ExoMediaPlayer.java
+  h_a00a85d011fd79 65,239,294,299,302,313,315,473,477-479,481,494,498-499
+player/src/main/java/xyz/doikki/videoplayer/exo/ExoMediaSourceHelper.java
+  h_a00a85d011fd79 25-27,35-49,53-57,74,76-95,118-122,125-127,133,141,146-149,190,196,215,217-219,221-224,228-235,237-248,250,253-261,263-271,274,294-295
+player/src/main/java/xyz/doikki/videoplayer/exo/HlsErrorHandlingPolicy.java
+  h_a00a85d011fd79 6-7,11,15-21,25-26,34-37,55-56,58-63,65-70,73-75
+player/src/main/java/xyz/doikki/videoplayer/player/VideoView.java
+  h_a00a85d011fd79 364-369,374,701-702,704
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.24",
+  "base_commit_sha": "7aee4d37611ad4e8487fbce6c20e8d70ee783f6c",
+  "prompts": {},
+  "humans": {
+    "h_a00a85d011fd79": {
+      "author": "111557 <wanghao111557@wywk.cn>"
+    }
+  }
+}
