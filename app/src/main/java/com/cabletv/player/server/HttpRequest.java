@@ -1,5 +1,6 @@
 package com.cabletv.player.server;
 
+import java.io.BufferedInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -34,6 +35,8 @@ final class HttpRequest {
 
     private static final int MAX_REQUEST_LINE_BYTES = 2048;
     private static final int MAX_HEADER_LINES = 64;
+    private static final int READ_BUFFER_BYTES = 8 * 1024;
+    private static final int INITIAL_LINE_BUFFER_BYTES = 128;
     /** Everything except a playlist upload stays tiny. */
     static final int MAX_BODY_BYTES = 64 * 1024;
     /** A playlist may be a few MB; the extra room covers multipart framing. */
@@ -84,9 +87,12 @@ final class HttpRequest {
      */
     static HttpRequest read(Socket socket, String uploadPath) throws IOException, HttpError {
         socket.setSoTimeout(HEAD_TIMEOUT_MS);
-        InputStream in = socket.getInputStream();
+        // Buffer header reads so readLine() does not issue one kernel recv() per byte; there is
+        // no keep-alive/pipelining, and any body bytes prefetched into the buffer are served first.
+        InputStream in = new BufferedInputStream(socket.getInputStream(), READ_BUFFER_BYTES);
+        ByteArrayOutputStream lineBuffer = new ByteArrayOutputStream(INITIAL_LINE_BUFFER_BYTES);
 
-        String requestLine = readLine(in);
+        String requestLine = readLine(in, lineBuffer);
         if (requestLine == null || requestLine.isEmpty()) {
             throw new IOException("Empty request line");
         }
@@ -102,7 +108,7 @@ final class HttpRequest {
         String host = null;
         String contentType = "";
         for (int i = 0; i < MAX_HEADER_LINES; i++) {
-            String line = readLine(in);
+            String line = readLine(in, lineBuffer);
             if (line == null || line.isEmpty()) {
                 break;
             }
@@ -164,12 +170,12 @@ final class HttpRequest {
     }
 
     /** Reads one CRLF-terminated line, refusing to grow past the header limit. */
-    private static String readLine(InputStream in) throws IOException {
-        ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+    private static String readLine(InputStream in, ByteArrayOutputStream buffer) throws IOException {
+        buffer.reset();
         int b;
         while ((b = in.read()) != -1) {
             if (b == '\n') {
-                return new String(buffer.toByteArray(), StandardCharsets.UTF_8);
+                return buffer.toString(StandardCharsets.UTF_8.name());
             }
             if (b == '\r') {
                 continue;
@@ -179,7 +185,7 @@ final class HttpRequest {
             }
             buffer.write(b);
         }
-        return buffer.size() == 0 ? null : new String(buffer.toByteArray(), StandardCharsets.UTF_8);
+        return buffer.size() == 0 ? null : buffer.toString(StandardCharsets.UTF_8.name());
     }
 
     /** Headers as a map, lower-cased keys (used by tests and multipart parsing). */

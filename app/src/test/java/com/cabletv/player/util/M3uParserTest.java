@@ -278,4 +278,75 @@ public class M3uParserTest {
         String many = "#EXTM3U x-tvg-url=\"http://e/1|http://e/2|http://e/3|http://e/4|http://e/5|http://e/6\"";
         assertEquals(5, M3uParser.parseEpgUrls(many, "").size());
     }
+
+    @Test
+    public void parse_singlePassScanner_handlesComplexAttributesAndEdgeCases() {
+        String content = "#EXTM3U x-tvg-url=\"https://epg.example/g.xml\" catchup=\"default\" "
+                + "catchup-replace=\"live\" catchup-source=\"http://ts/def\"\r"
+                + "#EXTINF:-1 tvg-chno=101 tvg-id=\" id1 \"tvg-name=\"Ignored\" "
+                + "group-title=\"News, Sports\" tvg-logo=\" http://l/1.png \" "
+                + "http-referer=\"https://single-r/\" http-user-agent=\"UA1\" "
+                + "catchup-replace=\"rep1\",News, HD\r\n"
+                + "http://stream/news\r\n"
+                + "#EXTINF:-1 group-title=\"First\" group-title=\"Second\" "
+                + "tvg-id=\"c2\",DupAttr\n"
+                + "http://stream/dup\n"
+                + "#EXTINF:-1 group-title=\"Unclosed,BrokenName\n"
+                + "http://stream/broken\n";
+
+        List<String> epgUrls = M3uParser.parseEpgUrls(content, "");
+        assertEquals(1, epgUrls.size());
+        assertEquals("https://epg.example/g.xml", epgUrls.get(0));
+
+        List<ChannelGroup> groups = M3uParser.parse(content);
+        assertEquals(2, groups.size());
+
+        Channel first = groups.get(0).channels.get(0);
+        assertEquals("News, Sports", first.group);
+        assertEquals("News, HD", first.name);
+        assertEquals("id1", first.tvgId);
+        assertEquals("http://l/1.png", first.logo);
+        assertEquals("UA1", first.headers.get(M3uParser.HEADER_USER_AGENT));
+        assertEquals("https://single-r/", first.headers.get(M3uParser.HEADER_REFERER));
+        assertEquals("default", first.catchupType);
+        assertEquals("http://ts/def", first.catchupSource);
+        assertEquals("rep1", first.catchupReplace);
+
+        Channel dup = groups.get(1).channels.get(0);
+        assertEquals("First", dup.group);
+        assertEquals("DupAttr", dup.name);
+        assertEquals("c2", dup.tvgId);
+
+        Channel broken = groups.get(1).channels.get(1);
+        assertEquals("BrokenName", broken.name);
+        assertEquals("First", broken.group);
+    }
+
+    @Test
+    public void parse_largeM3uPlaylist_parsesAllChannelsAccurately() {
+        int count = 3000;
+        StringBuilder sb = new StringBuilder(count * 160);
+        sb.append("#EXTM3U x-tvg-url=\"https://epg.example/all.xml.gz\"\r\n");
+        for (int i = 0; i < count; i++) {
+            int g = i % 10;
+            sb.append("#EXTINF:-1 tvg-id=\"ch").append(i)
+                    .append("\" tvg-name=\"Channel ").append(i)
+                    .append("\" tvg-logo=\"http://logo/").append(i).append(".png\" ")
+                    .append("group-title=\"Group ").append(g).append("\",Channel ").append(i).append("\r\n")
+                    .append("http://stream/").append(i).append("\r\n");
+        }
+
+        List<ChannelGroup> groups = M3uParser.parse(sb.toString());
+        assertEquals(10, groups.size());
+        int total = 0;
+        for (ChannelGroup group : groups) {
+            total += group.channels.size();
+        }
+        assertEquals(count, total);
+        Channel sample = groups.get(0).channels.get(0);
+        assertEquals("Channel 0", sample.name);
+        assertEquals("ch0", sample.tvgId);
+        assertEquals("http://logo/0.png", sample.logo);
+        assertEquals("http://stream/0", sample.url());
+    }
 }

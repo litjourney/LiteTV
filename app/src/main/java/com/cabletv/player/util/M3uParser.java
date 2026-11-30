@@ -5,8 +5,6 @@ import android.util.Log;
 import com.cabletv.player.model.Channel;
 import com.cabletv.player.model.ChannelGroup;
 
-import java.io.BufferedReader;
-import java.io.StringReader;
 import java.net.MalformedURLException;
 import java.net.URL;
 import java.util.ArrayList;
@@ -21,20 +19,10 @@ import java.util.regex.Pattern;
 public class M3uParser {
     private static final String TAG = "M3uParser";
     private static final String DEFAULT_GROUP_NAME = "Live";
-    private static final Pattern NAME_PATTERN = Pattern.compile(".*,(.+?)$");
-    private static final Pattern GROUP_PATTERN = Pattern.compile("group-title=\"(.*?)\"");
-    private static final Pattern TVG_LOGO_PATTERN = Pattern.compile("tvg-logo=\"(.*?)\"");
-    private static final Pattern TVG_ID_PATTERN = Pattern.compile("tvg-id=\"(.*?)\"");
-    private static final Pattern HTTP_USER_AGENT_PATTERN = Pattern.compile("http-user-agent=\"(.*?)\"");
-    private static final Pattern HTTP_REFERRER_PATTERN = Pattern.compile("http-referr?er=\"(.*?)\"");
-    /**
-     * Catchup (回看/时移) attributes. Not an official M3U spec, but the de-facto convention
-     * shared by TiviMate / IPTV Smarters / FongMi / rtp2httpd. Values are quoted strings, so
-     * matching them is safe; the URL template is only ever fed to the hardened HTTP player.
-     */
-    private static final Pattern CATCHUP_PATTERN = Pattern.compile("catchup=\"(.*?)\"");
-    private static final Pattern CATCHUP_SOURCE_PATTERN = Pattern.compile("catchup-source=\"(.*?)\"");
-    private static final Pattern CATCHUP_REPLACE_PATTERN = Pattern.compile("catchup-replace=\"(.*?)\"");
+    private static final String PREFIX_EXTM3U = "#EXTM3U";
+    private static final String PREFIX_EXTINF = "#EXTINF";
+    private static final String PREFIX_EXTVLCOPT = "#EXTVLCOPT:";
+    private static final String SUFFIX_GENRE = "#genre#";
     /**
      * EPG URL carried on the #EXTM3U header line. Not an official M3U attribute, but the de-facto
      * convention shared by Kodi ({@code url-tvg}), TiviMate / IPTVnator / iPlayTV / GSE
@@ -62,14 +50,14 @@ public class M3uParser {
     public static List<ChannelGroup> parse(String content, boolean mergeSameNameChannels) {
         Map<String, ChannelGroup> groupMap = new LinkedHashMap<>();
 
-        if (content == null || content.trim().isEmpty()) {
+        if (isAllWhitespace(content)) {
             return new ArrayList<>();
         }
 
         // Index of what has already been collected, keyed by group + name; null disables merging.
         Map<String, Channel> mergeIndex = mergeSameNameChannels ? new LinkedHashMap<String, Channel>() : null;
 
-        if (content.startsWith("#EXTM3U")) {
+        if (content.startsWith(PREFIX_EXTM3U)) {
             parseM3u(content, groupMap, mergeIndex);
         } else {
             parseTxt(content, groupMap, mergeIndex);
@@ -144,13 +132,10 @@ public class M3uParser {
      * a relative path cannot point anywhere outside the playlist's own origin.
      */
     public static List<String> parseEpgUrls(String content, String playlistUrl) {
-        if (content == null) {
+        if (content == null || !content.startsWith(PREFIX_EXTM3U)) {
             return Collections.emptyList();
         }
-        String header = normalizeNewlines(content).split("\n", 2)[0];
-        if (!header.startsWith("#EXTM3U")) {
-            return Collections.emptyList();
-        }
+        String header = firstLine(content);
 
         List<String> urls = new ArrayList<>();
         Matcher matcher = EPG_URL_ATTR_PATTERN.matcher(header);
@@ -242,8 +227,8 @@ public class M3uParser {
 
     private static void parseM3u(String content, Map<String, ChannelGroup> groupMap,
                                  Map<String, Channel> mergeIndex) {
-        BufferedReader reader = new BufferedReader(new StringReader(normalizeNewlines(content)));
-        String line;
+        int len = content.length();
+        int pos = 0;
         String currentGroupName = DEFAULT_GROUP_NAME;
         Channel pendingChannel = null;
         // The #EXTM3U header may carry catchup defaults that per-channel attributes override.
@@ -254,66 +239,95 @@ public class M3uParser {
         // applied once the channel exists, instead of being dropped because there was no channel
         // to attach them to yet.
         List<String> leadingVlcOptions = new ArrayList<>();
+        // Reused across every #EXTM3U / #EXTINF line to avoid per-channel Matcher / wrapper churn.
+        ExtInfAttributes attrs = new ExtInfAttributes();
 
         try {
-            while ((line = reader.readLine()) != null) {
-                line = line.trim();
-                if (line.isEmpty()) continue;
-
-                if (line.startsWith("#EXTM3U")) {
-                    defaultCatchupType = extractPattern(line, CATCHUP_PATTERN);
-                    defaultCatchupSource = extractPattern(line, CATCHUP_SOURCE_PATTERN);
-                    defaultCatchupReplace = extractPattern(line, CATCHUP_REPLACE_PATTERN);
-                    continue;
+            while (pos < len) {
+                int lineStart = pos;
+                while (pos < len) {
+                    char c = content.charAt(pos);
+                    if (c == '\n' || c == '\r') {
+                        break;
+                    }
+                    pos++;
                 }
-
-                if (line.startsWith("#EXTINF")) {
-                    // Whatever the previous entry collected is finished now: a playlist may put
-                    // several URL lines under one #EXTINF, and every one of them is a source.
-                    commitPendingChannel(groupMap, mergeIndex, pendingChannel);
-                    pendingChannel = new Channel();
-                    pendingChannel.name = extractPattern(line, NAME_PATTERN);
-                    pendingChannel.group = extractPattern(line, GROUP_PATTERN);
-                    if (pendingChannel.group.isEmpty()) {
-                        pendingChannel.group = currentGroupName;
+                int lineEnd = pos;
+                if (pos < len) {
+                    if (content.charAt(pos) == '\r' && pos + 1 < len && content.charAt(pos + 1) == '\n') {
+                        pos += 2;
                     } else {
-                        currentGroupName = pendingChannel.group;
+                        pos++;
                     }
-                    pendingChannel.logo = extractPattern(line, TVG_LOGO_PATTERN);
-                    pendingChannel.tvgId = extractPattern(line, TVG_ID_PATTERN);
-                    for (String option : leadingVlcOptions) {
-                        applyVlcOption(pendingChannel, option);
-                    }
-                    leadingVlcOptions.clear();
-                    putHeader(pendingChannel, HEADER_USER_AGENT,
-                            extractPattern(line, HTTP_USER_AGENT_PATTERN));
-                    putHeader(pendingChannel, HEADER_REFERER,
-                            extractPattern(line, HTTP_REFERRER_PATTERN));
-                    // A channel's own catchup wins; otherwise inherit the playlist default.
-                    pendingChannel.catchupType = firstNonEmpty(
-                            extractPattern(line, CATCHUP_PATTERN), defaultCatchupType);
-                    pendingChannel.catchupSource = firstNonEmpty(
-                            extractPattern(line, CATCHUP_SOURCE_PATTERN), defaultCatchupSource);
-                    pendingChannel.catchupReplace = firstNonEmpty(
-                            extractPattern(line, CATCHUP_REPLACE_PATTERN), defaultCatchupReplace);
+                }
+                while (lineStart < lineEnd && content.charAt(lineStart) <= ' ') {
+                    lineStart++;
+                }
+                while (lineEnd > lineStart && content.charAt(lineEnd - 1) <= ' ') {
+                    lineEnd--;
+                }
+                if (lineStart == lineEnd) {
                     continue;
                 }
 
-                // VLC carries the same information on its own option lines, which some
-                // generators emit instead of the #EXTINF attributes.
-                if (line.startsWith("#EXTVLCOPT:")) {
-                    String option = line.substring("#EXTVLCOPT:".length());
-                    if (pendingChannel != null) {
-                        applyVlcOption(pendingChannel, option);
-                    } else {
-                        leadingVlcOptions.add(option);
+                if (content.charAt(lineStart) == '#') {
+                    int lineLen = lineEnd - lineStart;
+                    if (lineLen >= PREFIX_EXTM3U.length()
+                            && content.regionMatches(lineStart, PREFIX_EXTM3U, 0, PREFIX_EXTM3U.length())) {
+                        parseAttributes(content, lineStart + PREFIX_EXTM3U.length(), lineEnd, false, attrs);
+                        defaultCatchupType = attrs.catchupType;
+                        defaultCatchupSource = attrs.catchupSource;
+                        defaultCatchupReplace = attrs.catchupReplace;
+                        continue;
                     }
+
+                    if (lineLen >= PREFIX_EXTINF.length()
+                            && content.regionMatches(lineStart, PREFIX_EXTINF, 0, PREFIX_EXTINF.length())) {
+                        // Whatever the previous entry collected is finished now: a playlist may put
+                        // several URL lines under one #EXTINF, and every one of them is a source.
+                        commitPendingChannel(groupMap, mergeIndex, pendingChannel);
+                        parseAttributes(content, lineStart + PREFIX_EXTINF.length(), lineEnd, true, attrs);
+                        pendingChannel = new Channel();
+                        pendingChannel.name = attrs.name;
+                        pendingChannel.group = attrs.group;
+                        if (pendingChannel.group.isEmpty()) {
+                            pendingChannel.group = currentGroupName;
+                        } else {
+                            currentGroupName = pendingChannel.group;
+                        }
+                        pendingChannel.logo = attrs.logo;
+                        pendingChannel.tvgId = attrs.tvgId;
+                        for (String option : leadingVlcOptions) {
+                            applyVlcOption(pendingChannel, option);
+                        }
+                        leadingVlcOptions.clear();
+                        putHeader(pendingChannel, HEADER_USER_AGENT, attrs.userAgent);
+                        putHeader(pendingChannel, HEADER_REFERER, attrs.referer);
+                        // A channel's own catchup wins; otherwise inherit the playlist default.
+                        pendingChannel.catchupType = firstNonEmpty(attrs.catchupType, defaultCatchupType);
+                        pendingChannel.catchupSource = firstNonEmpty(attrs.catchupSource, defaultCatchupSource);
+                        pendingChannel.catchupReplace = firstNonEmpty(attrs.catchupReplace, defaultCatchupReplace);
+                        continue;
+                    }
+
+                    // VLC carries the same information on its own option lines, which some
+                    // generators emit instead of the #EXTINF attributes.
+                    if (lineLen >= PREFIX_EXTVLCOPT.length()
+                            && content.regionMatches(lineStart, PREFIX_EXTVLCOPT, 0, PREFIX_EXTVLCOPT.length())) {
+                        String option = content.substring(lineStart + PREFIX_EXTVLCOPT.length(), lineEnd);
+                        if (pendingChannel != null) {
+                            applyVlcOption(pendingChannel, option);
+                        } else {
+                            leadingVlcOptions.add(option);
+                        }
+                        continue;
+                    }
+
                     continue;
                 }
-
-                if (line.startsWith("#")) continue;
 
                 if (pendingChannel != null) {
+                    String line = content.substring(lineStart, lineEnd);
                     String url = takeInlineHeaders(pendingChannel, line);
                     if (isValidUrl(url)) {
                         // Kept collecting until the next #EXTINF: additional URL lines below the
@@ -339,42 +353,83 @@ public class M3uParser {
 
     private static void parseTxt(String content, Map<String, ChannelGroup> groupMap,
                                  Map<String, Channel> mergeIndex) {
-        BufferedReader reader = new BufferedReader(new StringReader(normalizeNewlines(content)));
-        String line;
+        int len = content.length();
+        int pos = 0;
         String currentGroupName = DEFAULT_GROUP_NAME;
 
         try {
-            while ((line = reader.readLine()) != null) {
-                line = line.trim();
-                if (line.isEmpty()) continue;
-
-                if (line.endsWith("#genre#")) {
-                    // Accept both the traditional "央视频道,#genre#" and the comma-less
-                    // "央视频道#genre#" a local file may well carry; neither may leak the
-                    // marker into the group name.
-                    String name = line.substring(0, line.length() - "#genre#".length()).trim();
-                    if (name.endsWith(",")) {
-                        name = name.substring(0, name.length() - 1).trim();
+            while (pos < len) {
+                int lineStart = pos;
+                while (pos < len) {
+                    char c = content.charAt(pos);
+                    if (c == '\n' || c == '\r') {
+                        break;
                     }
-                    currentGroupName = name;
+                    pos++;
+                }
+                int lineEnd = pos;
+                if (pos < len) {
+                    if (content.charAt(pos) == '\r' && pos + 1 < len && content.charAt(pos + 1) == '\n') {
+                        pos += 2;
+                    } else {
+                        pos++;
+                    }
+                }
+                while (lineStart < lineEnd && content.charAt(lineStart) <= ' ') {
+                    lineStart++;
+                }
+                while (lineEnd > lineStart && content.charAt(lineEnd - 1) <= ' ') {
+                    lineEnd--;
+                }
+                if (lineStart == lineEnd) {
                     continue;
                 }
 
-                if (line.startsWith("#")) continue;
+                int lineLen = lineEnd - lineStart;
+                if (lineLen >= SUFFIX_GENRE.length()
+                        && content.regionMatches(lineEnd - SUFFIX_GENRE.length(),
+                                SUFFIX_GENRE, 0, SUFFIX_GENRE.length())) {
+                    // Accept both the traditional "央视频道,#genre#" and the comma-less
+                    // "央视频道#genre#" a local file may well carry; neither may leak the
+                    // marker into the group name.
+                    int nameEnd = lineEnd - SUFFIX_GENRE.length();
+                    while (nameEnd > lineStart && content.charAt(nameEnd - 1) <= ' ') {
+                        nameEnd--;
+                    }
+                    if (nameEnd > lineStart && content.charAt(nameEnd - 1) == ',') {
+                        nameEnd--;
+                    }
+                    currentGroupName = trimSubstring(content, lineStart, nameEnd);
+                    continue;
+                }
 
-                String[] parts = line.split(",", 2);
-                if (parts.length < 2) continue;
+                if (content.charAt(lineStart) == '#') {
+                    continue;
+                }
+
+                int comma = content.indexOf(',', lineStart);
+                if (comma < 0 || comma >= lineEnd) {
+                    continue;
+                }
 
                 Channel channel = new Channel();
-                channel.name = parts[0].trim();
+                channel.name = trimSubstring(content, lineStart, comma);
                 channel.group = currentGroupName;
                 // "name,url1#url2#url3": every URL is a source for the same channel, so keep
                 // them all as fallbacks instead of dropping everything after the first.
-                for (String urlPart : parts[1].trim().split("#")) {
-                    String url = takeInlineHeaders(channel, urlPart.trim());
+                int segStart = comma + 1;
+                while (segStart <= lineEnd) {
+                    int hash = content.indexOf('#', segStart);
+                    int segEnd = (hash < 0 || hash > lineEnd) ? lineEnd : hash;
+                    String urlPart = trimSubstring(content, segStart, segEnd);
+                    String url = takeInlineHeaders(channel, urlPart);
                     if (isValidUrl(url)) {
                         channel.addUrl(url);
                     }
+                    if (hash < 0 || hash >= lineEnd) {
+                        break;
+                    }
+                    segStart = hash + 1;
                 }
                 if (channel.urlCount() > 0) {
                     addOrMergeChannel(groupMap, mergeIndex, currentGroupName, channel);
@@ -445,16 +500,220 @@ public class M3uParser {
         channel.headers.put(name, value);
     }
 
-    private static String normalizeNewlines(String content) {
-        return content.replace("\r\n", "\n").replace("\r", "");
+    /** Reusable holder for attributes extracted in one scan of an #EXTM3U or #EXTINF line. */
+    private static final class ExtInfAttributes {
+        String name = "";
+        String group = "";
+        String logo = "";
+        String tvgId = "";
+        String userAgent = "";
+        String referer = "";
+        String catchupType = "";
+        String catchupSource = "";
+        String catchupReplace = "";
+        boolean hasGroup;
+        boolean hasLogo;
+        boolean hasTvgId;
+        boolean hasUserAgent;
+        boolean hasReferer;
+        boolean hasCatchupType;
+        boolean hasCatchupSource;
+        boolean hasCatchupReplace;
+
+        void reset() {
+            name = "";
+            group = "";
+            logo = "";
+            tvgId = "";
+            userAgent = "";
+            referer = "";
+            catchupType = "";
+            catchupSource = "";
+            catchupReplace = "";
+            hasGroup = false;
+            hasLogo = false;
+            hasTvgId = false;
+            hasUserAgent = false;
+            hasReferer = false;
+            hasCatchupType = false;
+            hasCatchupSource = false;
+            hasCatchupReplace = false;
+        }
     }
 
-    private static String extractPattern(String line, Pattern pattern) {
-        Matcher matcher = pattern.matcher(line);
-        if (matcher.find()) {
-            return matcher.group(1).trim();
+    /**
+     * Single-pass scanner for {@code key="value"} attributes (and trailing {@code ,Channel Name}
+     * on {@code #EXTINF} lines), avoiding 9 separate regex passes and key allocations per channel.
+     */
+    private static void parseAttributes(String source, int startIndex, int endIndex,
+                                        boolean stopAtComma, ExtInfAttributes out) {
+        out.reset();
+        int i = startIndex;
+        // Skip the duration token on #EXTINF lines (e.g. ":-1" or ":0") up to whitespace or ','.
+        while (i < endIndex) {
+            char c = source.charAt(i);
+            if (c <= ' ' || (stopAtComma && c == ',')) {
+                break;
+            }
+            i++;
         }
-        return "";
+
+        while (i < endIndex) {
+            while (i < endIndex && source.charAt(i) <= ' ') {
+                i++;
+            }
+            if (i >= endIndex) {
+                break;
+            }
+            if (stopAtComma && source.charAt(i) == ',') {
+                out.name = trimSubstring(source, i + 1, endIndex);
+                return;
+            }
+
+            int keyStart = i;
+            while (i < endIndex) {
+                char c = source.charAt(i);
+                if (c == '=' || c <= ' ' || (stopAtComma && c == ',')) {
+                    break;
+                }
+                i++;
+            }
+            int keyEnd = i;
+            if (i >= endIndex || source.charAt(i) != '=') {
+                continue;
+            }
+            i++; // skip '='
+            if (i >= endIndex) {
+                break;
+            }
+            if (source.charAt(i) == '"') {
+                int valueStart = i + 1;
+                int closeQuote = source.indexOf('"', valueStart);
+                if (closeQuote < 0 || closeQuote >= endIndex) {
+                    // Unclosed quote: stop attribute scan gracefully and still capture trailing name.
+                    if (stopAtComma) {
+                        int comma = lastIndexOfInRange(source, ',', valueStart, endIndex);
+                        if (comma >= valueStart) {
+                            out.name = trimSubstring(source, comma + 1, endIndex);
+                        }
+                    }
+                    return;
+                }
+                applyAttribute(source, keyStart, keyEnd, valueStart, closeQuote, out);
+                i = closeQuote + 1;
+            } else {
+                // Skip unquoted attribute value so subsequent quoted attributes still parse.
+                while (i < endIndex) {
+                    char c = source.charAt(i);
+                    if (c <= ' ' || (stopAtComma && c == ',')) {
+                        break;
+                    }
+                    i++;
+                }
+            }
+        }
+    }
+
+    /** Matches known attribute keys by length + regionMatches without allocating unknown key strings. */
+    private static void applyAttribute(String source, int keyStart, int keyEnd,
+                                       int valueStart, int valueEnd, ExtInfAttributes out) {
+        switch (keyEnd - keyStart) {
+            case 6: // tvg-id
+                if (!out.hasTvgId && source.regionMatches(keyStart, "tvg-id", 0, 6)) {
+                    out.tvgId = trimSubstring(source, valueStart, valueEnd);
+                    out.hasTvgId = true;
+                }
+                break;
+            case 7: // catchup
+                if (!out.hasCatchupType && source.regionMatches(keyStart, "catchup", 0, 7)) {
+                    out.catchupType = trimSubstring(source, valueStart, valueEnd);
+                    out.hasCatchupType = true;
+                }
+                break;
+            case 8: // tvg-logo
+                if (!out.hasLogo && source.regionMatches(keyStart, "tvg-logo", 0, 8)) {
+                    out.logo = trimSubstring(source, valueStart, valueEnd);
+                    out.hasLogo = true;
+                }
+                break;
+            case 11: // group-title
+                if (!out.hasGroup && source.regionMatches(keyStart, "group-title", 0, 11)) {
+                    out.group = trimSubstring(source, valueStart, valueEnd);
+                    out.hasGroup = true;
+                }
+                break;
+            case 12: // http-referer
+                if (!out.hasReferer && source.regionMatches(keyStart, "http-referer", 0, 12)) {
+                    out.referer = trimSubstring(source, valueStart, valueEnd);
+                    out.hasReferer = true;
+                }
+                break;
+            case 13: // http-referrer
+                if (!out.hasReferer && source.regionMatches(keyStart, "http-referrer", 0, 13)) {
+                    out.referer = trimSubstring(source, valueStart, valueEnd);
+                    out.hasReferer = true;
+                }
+                break;
+            case 14: // catchup-source
+                if (!out.hasCatchupSource && source.regionMatches(keyStart, "catchup-source", 0, 14)) {
+                    out.catchupSource = trimSubstring(source, valueStart, valueEnd);
+                    out.hasCatchupSource = true;
+                }
+                break;
+            case 15: // http-user-agent | catchup-replace
+                if (!out.hasUserAgent && source.regionMatches(keyStart, "http-user-agent", 0, 15)) {
+                    out.userAgent = trimSubstring(source, valueStart, valueEnd);
+                    out.hasUserAgent = true;
+                } else if (!out.hasCatchupReplace && source.regionMatches(keyStart, "catchup-replace", 0, 15)) {
+                    out.catchupReplace = trimSubstring(source, valueStart, valueEnd);
+                    out.hasCatchupReplace = true;
+                }
+                break;
+            default:
+                break;
+        }
+    }
+
+    private static boolean isAllWhitespace(String s) {
+        if (s == null) {
+            return true;
+        }
+        for (int i = 0, len = s.length(); i < len; i++) {
+            if (s.charAt(i) > ' ') {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static String firstLine(String content) {
+        int len = content.length();
+        for (int i = 0; i < len; i++) {
+            char c = content.charAt(i);
+            if (c == '\n' || c == '\r') {
+                return content.substring(0, i);
+            }
+        }
+        return content;
+    }
+
+    private static String trimSubstring(String source, int start, int end) {
+        while (start < end && source.charAt(start) <= ' ') {
+            start++;
+        }
+        while (end > start && source.charAt(end - 1) <= ' ') {
+            end--;
+        }
+        return start == end ? "" : source.substring(start, end);
+    }
+
+    private static int lastIndexOfInRange(String source, char target, int start, int end) {
+        for (int i = end - 1; i >= start; i--) {
+            if (source.charAt(i) == target) {
+                return i;
+            }
+        }
+        return -1;
     }
 
     /** @return the first non-empty value, falling back to the default. */

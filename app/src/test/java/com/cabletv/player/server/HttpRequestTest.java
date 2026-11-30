@@ -203,4 +203,89 @@ public class HttpRequestTest {
 
         assertArrayEquals("multipart payloads are not always valid UTF-8", raw, parsed.body);
     }
+
+    @Test
+    public void socketReadsAreBufferedRatherThanByteByByte() throws Exception {
+        final String body = "m3u_url=https://example.com/list.m3u";
+        final byte[] raw = ("POST /config/channels HTTP/1.1\r\n"
+                + "Host: 192.168.1.10:8899\r\n"
+                + "Origin: http://192.168.1.10:8899\r\n"
+                + "User-Agent: Mozilla/5.0 (Android TV)\r\n"
+                + "Content-Type: application/x-www-form-urlencoded\r\n"
+                + "Content-Length: " + body.length() + "\r\n\r\n"
+                + body).getBytes(StandardCharsets.UTF_8);
+
+        final int[] singleByteReads = {0};
+        final int[] bulkReads = {0};
+        final InputStream countingStream = new ByteArrayInputStream(raw) {
+            @Override
+            public synchronized int read() {
+                singleByteReads[0]++;
+                return super.read();
+            }
+
+            @Override
+            public synchronized int read(byte[] b, int off, int len) {
+                bulkReads[0]++;
+                return super.read(b, off, len);
+            }
+        };
+        Socket socket = new Socket() {
+            @Override
+            public InputStream getInputStream() {
+                return countingStream;
+            }
+
+            @Override
+            public synchronized void setSoTimeout(int timeout) {
+            }
+        };
+
+        HttpRequest parsed = HttpRequest.read(socket, "/config/m3u-file-upload");
+
+        assertEquals("POST", parsed.method);
+        assertEquals("/config/channels", parsed.path);
+        assertEquals("192.168.1.10:8899", parsed.host);
+        assertEquals("http://192.168.1.10:8899", parsed.origin);
+        assertEquals(body, parsed.bodyText());
+        assertEquals("headers must not be read one byte at a time off the socket",
+                0, singleByteReads[0]);
+        assertTrue("headers and body should be fetched in bulk reads", bulkReads[0] >= 1 && bulkReads[0] <= 2);
+    }
+
+    @Test
+    public void fragmentedSocketChunksAcrossHeadersAndBodyAreReassembled() throws Exception {
+        final byte[] payload = new byte[200];
+        for (int i = 0; i < payload.length; i++) {
+            payload[i] = (byte) (i & 0xFF);
+        }
+        java.io.ByteArrayOutputStream full = new java.io.ByteArrayOutputStream();
+        full.write(("POST /config/m3u-file-upload HTTP/1.1\r\n"
+                + "Host: 10.0.0.2:8899\r\n"
+                + "Content-Length: " + payload.length + "\r\n\r\n").getBytes(StandardCharsets.UTF_8));
+        full.write(payload);
+        final byte[] wire = full.toByteArray();
+
+        final InputStream fragmented = new ByteArrayInputStream(wire) {
+            @Override
+            public synchronized int read(byte[] b, int off, int len) {
+                return super.read(b, off, Math.min(len, 7));
+            }
+        };
+        Socket socket = new Socket() {
+            @Override
+            public InputStream getInputStream() {
+                return fragmented;
+            }
+
+            @Override
+            public synchronized void setSoTimeout(int timeout) {
+            }
+        };
+
+        HttpRequest parsed = HttpRequest.read(socket, "/config/m3u-file-upload");
+
+        assertEquals("/config/m3u-file-upload", parsed.path);
+        assertArrayEquals(payload, parsed.body);
+    }
 }
