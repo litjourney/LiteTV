@@ -165,4 +165,10 @@
     <string name="merge_same_name_channels">合并同名频道</string>
     <string name="merge_same_name_hint">当播放列表把同一频道按不同源重复列出时（订阅链接常见），合并为一个频道并依次尝试各个源。列表本身没有重复时无任何影响。</string>
     <string name="merge_same_name_saved">合并设置已保存（正在重新加载播放列表）</string>
+    <string name="user_agent">全局 User-Agent</string>
+    <string name="user_agent_hint">留空则使用默认。同时作用于视频播放、M3U 订阅与 EPG 节目单拉取。</string>
+    <string name="user_agent_override">强制覆盖频道自带 UA</string>
+    <string name="user_agent_override_hint">开启后即使 M3U 频道本身指定了 UA，也强制使用上方全局 User-Agent。</string>
+    <string name="user_agent_saved">User-Agent 已保存</string>
+    <string name="user_agent_invalid">User-Agent 格式无效</string>
 </resources>

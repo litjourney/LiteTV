@@ -48,12 +48,19 @@ public class AppConfig {
      */
     public static boolean affectsPlaylist(java.util.Set<String> keys) {
         return keys.contains(M3U_URL_KEY) || keys.contains(M3U_FILE_PATH_KEY)
-                || keys.contains(MERGE_SAME_NAME_CHANNELS_KEY);
+                || keys.contains(MERGE_SAME_NAME_CHANNELS_KEY)
+                || keys.contains(USER_AGENT_KEY);
     }
 
     /** Whether a change to these keys affects the guide. */
     public static boolean affectsGuide(java.util.Set<String> keys) {
-        return keys.contains(EPG_URL_KEY) || keys.contains(EPG_PREFERENCE_KEY);
+        return keys.contains(EPG_URL_KEY) || keys.contains(EPG_PREFERENCE_KEY)
+                || keys.contains(USER_AGENT_KEY);
+    }
+
+    /** Whether a change to these keys affects stream request headers (e.g. User-Agent). */
+    public static boolean affectsPlaybackHeaders(java.util.Set<String> keys) {
+        return keys.contains(USER_AGENT_KEY) || keys.contains(USER_AGENT_OVERRIDE_KEY);
     }
 
     /** Whether a change to these keys affects sidebar and HUD opacity. */
@@ -114,6 +121,10 @@ public class AppConfig {
     private static final String UPDATE_PENDING_NAME_KEY = "app_update_pending_name";
     private static final String MERGE_SAME_NAME_CHANNELS_KEY = "app_merge_same_name_channels";
     private static final String CATCHUP_BADGE_KEY = "app_catchup_badge";
+    private static final String USER_AGENT_KEY = "app_user_agent";
+    private static final String USER_AGENT_OVERRIDE_KEY = "app_user_agent_override";
+
+    public static final int MAX_USER_AGENT_LENGTH = 512;
 
     private static final String DEFAULT_EPG_URL = "";
     /**
@@ -409,5 +420,98 @@ public class AppConfig {
 
     public static void setCatchupBadgeEnabled(boolean enabled) {
         write(CATCHUP_BADGE_KEY, enabled);
+    }
+
+    /**
+     * Sanitizes a User-Agent header value: trims surrounding whitespace and rejects control
+     * characters (CR/LF/NUL/etc.) that could break or inject HTTP headers.
+     *
+     * @return trimmed string, or null when the input contains disallowed characters or exceeds
+     * {@link #MAX_USER_AGENT_LENGTH}.
+     */
+    public static String sanitizeUserAgent(String value) {
+        if (value == null) {
+            return "";
+        }
+        String trimmed = value.trim();
+        if (trimmed.length() > MAX_USER_AGENT_LENGTH) {
+            return null;
+        }
+        for (int i = 0; i < trimmed.length(); i++) {
+            char c = trimmed.charAt(i);
+            if (c < 0x20 || c == 0x7F) {
+                return null;
+            }
+        }
+        return trimmed;
+    }
+
+    /** Global User-Agent for playback streams, M3U fetches and EPG fetches; empty uses defaults. */
+    public static String getUserAgent() {
+        String value = read(USER_AGENT_KEY, "");
+        return value != null ? value : "";
+    }
+
+    public static void setUserAgent(String userAgent) {
+        String sanitized = sanitizeUserAgent(userAgent);
+        write(USER_AGENT_KEY, sanitized != null ? sanitized : "");
+    }
+
+    /**
+     * When true and a global User-Agent is set, it replaces any per-channel User-Agent declared in
+     * the playlist. When false (default), a channel's own User-Agent takes precedence and the
+     * global User-Agent only fills in channels that specify none.
+     */
+    public static boolean isUserAgentOverrideEnabled() {
+        return read(USER_AGENT_OVERRIDE_KEY, false);
+    }
+
+    public static void setUserAgentOverrideEnabled(boolean enabled) {
+        write(USER_AGENT_OVERRIDE_KEY, enabled);
+    }
+
+    /**
+     * Merges the global User-Agent setting with a channel's request headers.
+     *
+     * <p>Returns the original map unchanged when no global User-Agent is configured or when a
+     * channel already carries its own User-Agent and override is off.
+     */
+    public static java.util.Map<String, String> resolvePlaybackHeaders(
+            java.util.Map<String, String> channelHeaders) {
+        String globalUa = getUserAgent();
+        if (globalUa.isEmpty()) {
+            return channelHeaders;
+        }
+        boolean override = isUserAgentOverrideEnabled();
+        if (!override && hasUserAgentHeader(channelHeaders)) {
+            return channelHeaders;
+        }
+        java.util.Map<String, String> merged = new java.util.HashMap<>();
+        if (channelHeaders != null) {
+            for (java.util.Map.Entry<String, String> entry : channelHeaders.entrySet()) {
+                String key = entry.getKey();
+                if (key != null && "User-Agent".equalsIgnoreCase(key)) {
+                    continue;
+                }
+                merged.put(key, entry.getValue());
+            }
+        }
+        merged.put("User-Agent", globalUa);
+        return merged;
+    }
+
+    private static boolean hasUserAgentHeader(java.util.Map<String, String> headers) {
+        if (headers == null || headers.isEmpty()) {
+            return false;
+        }
+        for (java.util.Map.Entry<String, String> entry : headers.entrySet()) {
+            String key = entry.getKey();
+            String val = entry.getValue();
+            if (key != null && "User-Agent".equalsIgnoreCase(key)
+                    && val != null && !val.trim().isEmpty()) {
+                return true;
+            }
+        }
+        return false;
     }
 }

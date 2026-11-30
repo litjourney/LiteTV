@@ -214,6 +214,10 @@ public class ChannelRepository {
             connection.setConnectTimeout(CONNECT_TIMEOUT_MS);
             connection.setReadTimeout(READ_TIMEOUT_MS);
             connection.setInstanceFollowRedirects(true);
+            String userAgent = AppConfig.getUserAgent();
+            if (!TextUtils.isEmpty(userAgent)) {
+                connection.setRequestProperty("User-Agent", userAgent);
+            }
             if (connection instanceof javax.net.ssl.HttpsURLConnection) {
                 // The updater and the guide already extend the trust store for old Android
                 // releases; a playlist served from a modern host needs the same treatment, or the

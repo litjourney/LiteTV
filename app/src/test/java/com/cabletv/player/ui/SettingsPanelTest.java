@@ -271,4 +271,30 @@ public class SettingsPanelTest {
 
         assertEquals("OK must flip the switch", !before, toggle.isChecked());
     }
+
+    @Test
+    public void userAgentFieldAndOverrideToggleWorkInSettingsPanel() {
+        AppConfig.setUserAgent("");
+        AppConfig.setUserAgentOverrideEnabled(false);
+        mPanel.loadValues();
+
+        View holder = mPanel.findViewById(R.id.user_agent_holder);
+        android.widget.EditText field = mPanel.findViewById(R.id.user_agent_input);
+        ToggleSwitchView overrideToggle = mPanel.findViewById(R.id.user_agent_override_toggle);
+        assertNotNull(holder);
+        assertNotNull(field);
+        assertNotNull(overrideToggle);
+        assertTrue(holder.isFocusable());
+        assertFalse(field.isFocusable());
+
+        field.setText("AptvPlayer/1.5.13");
+        mPanel.findViewById(R.id.save_user_agent_btn).performClick();
+        assertEquals("AptvPlayer/1.5.13", AppConfig.getUserAgent());
+        assertTrue(mConfigChanged);
+
+        overrideToggle.performClick();
+        assertTrue(AppConfig.isUserAgentOverrideEnabled());
+        AppConfig.setUserAgent("");
+        AppConfig.setUserAgentOverrideEnabled(false);
+    }
 }

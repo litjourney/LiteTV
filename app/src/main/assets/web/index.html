@@ -366,6 +366,32 @@
             box-shadow: 0 6px 18px rgba(255, 122, 0, 0.45);
         }
 
+        .preset-group {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 8px;
+            margin-top: 8px;
+        }
+
+        .preset-chip {
+            background: rgba(14, 20, 30, 0.9);
+            color: var(--text-secondary);
+            border: 1px solid var(--input-border);
+            border-radius: 20px;
+            padding: 5px 12px;
+            font-size: 12px;
+            font-weight: 500;
+            box-shadow: none;
+        }
+
+        .preset-chip:hover {
+            background: var(--accent-cyan-dim);
+            color: var(--accent-cyan);
+            border-color: rgba(0, 229, 255, 0.4);
+            box-shadow: none;
+            transform: none;
+        }
+
         /* Drag & Drop Upload Zone */
         .drop-zone {
             border: 2px dashed rgba(0, 229, 255, 0.3);
@@ -589,6 +615,34 @@
                     <span class="card-header-icon">⚡</span>
                     <h2>播放核心与视听输出</h2>
                 </div>
+
+                <div class="form-group">
+                    <label for="userAgent">全局 User-Agent (播放流 / M3U / EPG):</label>
+                    <input type="text" id="userAgent" placeholder="留空使用默认，例如 AptvPlayer/1.5.13">
+                    <div class="preset-group">
+                        <button type="button" class="preset-chip" onclick="applyUaPreset('AptvPlayer/1.5.13')">AptvPlayer/1.5.13</button>
+                        <button type="button" class="preset-chip" onclick="applyUaPreset('okHttp/Mod-1.4.0.0')">okHttp/Mod-1.4.0.0</button>
+                        <button type="button" class="preset-chip" onclick="applyUaPreset('VLC/3.0.20 LibVLC/3.0.20')">VLC/3.0.20</button>
+                        <button type="button" class="preset-chip" onclick="applyUaPreset('')">清空恢复默认</button>
+                    </div>
+                    <div class="info">同时作用于视频流播放、M3U 订阅拉取与 EPG 节目单拉取，保存后立即生效（无需重启）。</div>
+                </div>
+
+                <div class="toggle-row" onclick="toggleCheckbox('userAgentOverride', event)">
+                    <div class="toggle-text">
+                        <span class="toggle-title">强制覆盖频道自带 UA</span>
+                        <span class="info" style="margin:0; font-size:11px;">关闭时仅作用于未指定 UA 的频道；开启后覆盖 M3U 内单频道 UA</span>
+                    </div>
+                    <label class="switch">
+                        <input type="checkbox" id="userAgentOverride">
+                        <span class="slider"></span>
+                    </label>
+                </div>
+
+                <div class="btn-group" style="margin-bottom: 18px;">
+                    <button onclick="saveUserAgent()">保存 User-Agent</button>
+                </div>
+                <div id="userAgentStatus" class="status" style="margin-bottom: 18px;"></div>
 
                 <div class="form-group">
                     <label for="videoRenderMode">画面渲染方式:</label>
@@ -840,6 +894,35 @@
                 });
         }
 
+        function applyUaPreset(val) {
+            document.getElementById('userAgent').value = val;
+        }
+
+        function saveUserAgent() {
+            const ua = document.getElementById('userAgent').value.trim();
+            const override = document.getElementById('userAgentOverride').checked ? '1' : '0';
+            const body = 'user_agent=' + encodeURIComponent(ua)
+                + '&user_agent_override=' + override;
+            fetch('/config/user-agent', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/x-www-form-urlencoded'},
+                body: body
+            }).then(r => r.json()).then(d => {
+                const status = document.getElementById('userAgentStatus');
+                if (d.success) {
+                    status.className = 'status success';
+                    status.textContent = '✓ ' + d.message + ' (电视端立即生效，并自动重新加载源与 EPG)';
+                } else {
+                    status.className = 'status error';
+                    status.textContent = '✗ ' + d.message;
+                }
+            }).catch(e => {
+                const status = document.getElementById('userAgentStatus');
+                status.className = 'status error';
+                status.textContent = '✗ 网络错误: ' + e;
+            });
+        }
+
         function savePlayback() {
             const playback = 'video_render_mode=' + encodeURIComponent(document.getElementById('videoRenderMode').value)
                 + '&video_decode_mode=' + encodeURIComponent(document.getElementById('videoDecodeMode').value)
@@ -955,6 +1038,8 @@
                 document.getElementById('m3uUrl').value = d.m3u_url || '';
                 document.getElementById('epgUrl').value = d.epg_url || '';
                 document.getElementById('epgPreference').value = d.epg_preference || 'auto';
+                document.getElementById('userAgent').value = d.user_agent || '';
+                document.getElementById('userAgentOverride').checked = !!d.user_agent_override;
                 document.getElementById('videoRenderMode').value = d.video_render_mode || 'surface';
                 document.getElementById('videoDecodeMode').value = d.video_decode_mode || 'auto';
                 document.getElementById('videoTunneling').checked = !!d.video_tunneling;

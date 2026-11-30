@@ -518,7 +518,7 @@ public class MainActivity extends Activity {
         mCatchup.clear();
         cancelReconnect();
         runOnUiThread(() -> {
-            mVideoView.switchUrl(url, channel.headers);
+            mVideoView.switchUrl(url, AppConfig.resolvePlaybackHeaders(channel.headers));
             mVideoView.start();
             refreshTimeShiftBar();
         });
@@ -1223,7 +1223,7 @@ public class MainActivity extends Activity {
         }
         Log.i(TAG, "Catchup: " + channel.name + " · " + program.title + " → " + url);
         runOnUiThread(() -> {
-            mVideoView.switchUrl(url, channel.headers);
+            mVideoView.switchUrl(url, AppConfig.resolvePlaybackHeaders(channel.headers));
             mVideoView.start();
             if (mChannelListComponent != null) {
                 mChannelListComponent.setCurrentChannel(mCurrentChannelIndex);
@@ -1294,7 +1294,7 @@ public class MainActivity extends Activity {
         }
         Log.i(TAG, "Catchup seek to +" + ((mCatchup.playheadMs - mCatchup.program.startTime) / 1000) + "s");
         runOnUiThread(() -> {
-            mVideoView.switchUrl(url, mCatchup.channel.headers);
+            mVideoView.switchUrl(url, AppConfig.resolvePlaybackHeaders(mCatchup.channel.headers));
             refreshTimeShiftBar();
         });
         showCatchupSeekIndicator((mCatchup.playheadMs - mCatchup.program.startTime) / 1000);
@@ -1802,7 +1802,7 @@ public class MainActivity extends Activity {
                     + " (" + channel.urlCount() + " source(s))");
             // Show bottom playback info bar
             runOnUiThread(() -> {
-                mVideoView.switchUrl(url, channel.headers);
+                mVideoView.switchUrl(url, AppConfig.resolvePlaybackHeaders(channel.headers));
                 mVideoView.start();
                 if (mChannelListComponent != null) {
                     mChannelListComponent.setCurrentChannel(index);
@@ -1931,7 +1931,7 @@ public class MainActivity extends Activity {
             return;
         }
         mVideoView.release();
-        mVideoView.setUrl(url, channel.headers);
+        mVideoView.setUrl(url, AppConfig.resolvePlaybackHeaders(channel.headers));
         mVideoView.start();
     }
 
@@ -2017,9 +2017,16 @@ public class MainActivity extends Activity {
         }
         boolean m3u = AppConfig.affectsPlaylist(keys);
         boolean epg = AppConfig.affectsGuide(keys);
+        boolean playbackHeaders = AppConfig.affectsPlaybackHeaders(keys);
         if (m3u && mChannelRepository != null) {
             Log.d(TAG, "Playlist settings changed, reloading channels");
             mChannelRepository.reload();
+        } else if (playbackHeaders && mChannelRepository != null) {
+            Channel current = mChannelRepository.getChannel(mCurrentChannelIndex);
+            if (current != null) {
+                Log.d(TAG, "Playback headers changed, restarting current channel");
+                playChannel(mCurrentChannelIndex);
+            }
         }
         if (epg && mEpgManager != null) {
             Log.d(TAG, "Guide settings changed, reloading the guide");

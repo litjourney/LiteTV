@@ -440,6 +440,54 @@ public class ConfigWebServerTest {
         assertEquals("HTTP_NOT_FOUND", failed.get("update_error").getAsString());
     }
 
+    @Test
+    public void userAgentPost_savesReadsBackAndClears() throws Exception {
+        AppConfig.setUserAgent("");
+        AppConfig.setUserAgentOverrideEnabled(false);
+
+        String[] res = request("POST", "/config/user-agent",
+                "Content-Type: application/x-www-form-urlencoded\r\n",
+                "user_agent=AptvPlayer%2F1.5.13&user_agent_override=1");
+        assertEquals("200", res[0]);
+        assertTrue("must report success: " + res[1], res[1].contains("\"success\":true"));
+        assertEquals("AptvPlayer/1.5.13", AppConfig.getUserAgent());
+        assertTrue(AppConfig.isUserAgentOverrideEnabled());
+
+        String[] config = request("GET", "/config/get", null, null);
+        assertTrue(config[1].contains("\"user_agent\":\"AptvPlayer/1.5.13\""));
+        assertTrue(config[1].contains("\"user_agent_override\":true"));
+
+        // Clearing back to empty must succeed.
+        String[] cleared = request("POST", "/config/user-agent",
+                "Content-Type: application/x-www-form-urlencoded\r\n",
+                "user_agent=&user_agent_override=0");
+        assertEquals("200", cleared[0]);
+        assertTrue(cleared[1].contains("\"success\":true"));
+        assertEquals("", AppConfig.getUserAgent());
+        assertFalse(AppConfig.isUserAgentOverrideEnabled());
+    }
+
+    @Test
+    public void userAgentPost_rejectsHeaderInjectionAndInvalidOverride() throws Exception {
+        AppConfig.setUserAgent("KeepMe/1.0");
+        AppConfig.setUserAgentOverrideEnabled(false);
+
+        String[] injected = request("POST", "/config/user-agent",
+                "Content-Type: application/x-www-form-urlencoded\r\n",
+                "user_agent=Bad%0D%0AX-Evil%3A1&user_agent_override=1");
+        assertEquals("200", injected[0]);
+        assertTrue(injected[1].contains("\"success\":false"));
+        assertEquals("KeepMe/1.0", AppConfig.getUserAgent());
+        assertFalse(AppConfig.isUserAgentOverrideEnabled());
+
+        String[] badFlag = request("POST", "/config/user-agent",
+                "Content-Type: application/x-www-form-urlencoded\r\n",
+                "user_agent=Good/1.0&user_agent_override=yes");
+        assertEquals("200", badFlag[0]);
+        assertTrue(badFlag[1].contains("\"success\":false"));
+        assertEquals("KeepMe/1.0", AppConfig.getUserAgent());
+    }
+
     private static final String SHA = "00112233445566778899aabbccddeeff"
             + "00112233445566778899aabbccddeeff";
 }

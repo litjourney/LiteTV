@@ -165,4 +165,10 @@
     <string name="merge_same_name_channels">Merge channels that share a name</string>
     <string name="merge_same_name_hint">When a playlist lists one channel once per source (subscription links often do), keep it as a single channel whose sources are tried in order. Playlists without repeated names are unaffected.</string>
     <string name="merge_same_name_saved">Channel merging saved (the playlist reloads now)</string>
+    <string name="user_agent">Global User-Agent</string>
+    <string name="user_agent_hint">Leave empty for default. Applied to playback streams, M3U and EPG fetches.</string>
+    <string name="user_agent_override">Override per-channel User-Agent</string>
+    <string name="user_agent_override_hint">Force the global User-Agent even when a channel specifies its own in the playlist.</string>
+    <string name="user_agent_saved">User-Agent saved</string>
+    <string name="user_agent_invalid">Invalid User-Agent</string>
 </resources>

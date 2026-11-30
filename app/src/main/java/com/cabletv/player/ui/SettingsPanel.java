@@ -86,6 +86,8 @@ public class SettingsPanel extends android.widget.FrameLayout implements UpdateM
 
     private EditText mM3uUrlInput;
     private EditText mEpgUrlInput;
+    private EditText mUserAgentInput;
+    private ToggleSwitchView mUserAgentOverrideToggle;
     private ToggleSwitchView mWebServerToggle;
     private TextView mWebServerAddress;
     private ToggleSwitchView mEpgDisplayToggle;
@@ -134,8 +136,11 @@ public class SettingsPanel extends android.widget.FrameLayout implements UpdateM
     private void bindViews() {
         mM3uUrlInput = findViewById(R.id.m3u_url_input);
         mEpgUrlInput = findViewById(R.id.epg_url_input);
+        mUserAgentInput = findViewById(R.id.user_agent_input);
+        mUserAgentOverrideToggle = findViewById(R.id.user_agent_override_toggle);
         prepareTextField(mM3uUrlInput);
         prepareTextField(mEpgUrlInput);
+        prepareTextField(mUserAgentInput);
         mWebServerToggle = findViewById(R.id.web_server_toggle);
         mWebServerAddress = findViewById(R.id.web_server_address);
         mEpgDisplayToggle = findViewById(R.id.epg_display_toggle);
@@ -323,6 +328,12 @@ public class SettingsPanel extends android.widget.FrameLayout implements UpdateM
     private void attachListeners() {
         findViewById(R.id.save_m3u_btn).setOnClickListener(v -> saveM3uUrl());
         findViewById(R.id.save_epg_btn).setOnClickListener(v -> saveEpgUrl());
+        findViewById(R.id.save_user_agent_btn).setOnClickListener(v -> saveUserAgent());
+        mUserAgentOverrideToggle.setOnCheckedChangeListener((btn, isChecked) -> {
+            AppConfig.setUserAgentOverrideEnabled(isChecked);
+            Toast.makeText(getContext(), R.string.user_agent_saved, Toast.LENGTH_SHORT).show();
+            mHost.onConfigurationChanged();
+        });
         findViewById(R.id.pick_m3u_file_btn).setOnClickListener(v -> pickM3uFile());
         findViewById(R.id.scan_m3u_file_btn).setOnClickListener(v -> showFolderImportDialog());
         findViewById(R.id.clear_m3u_file_btn).setOnClickListener(v -> clearM3uFile());
@@ -379,6 +390,8 @@ public class SettingsPanel extends android.widget.FrameLayout implements UpdateM
     public void loadValues() {
         mM3uUrlInput.setText(AppConfig.getM3uUrl());
         mEpgUrlInput.setText(AppConfig.getEpgUrl());
+        mUserAgentInput.setText(AppConfig.getUserAgent());
+        mUserAgentOverrideToggle.setChecked(AppConfig.isUserAgentOverrideEnabled());
         mWebServerToggle.setChecked(AppConfig.isWebServerEnabled());
         mEpgDisplayToggle.setChecked(AppConfig.isEpgDisplayEnabled());
         // Checked before the listeners are attached, so restoring the saved value is not
@@ -886,6 +899,19 @@ public class SettingsPanel extends android.widget.FrameLayout implements UpdateM
         String url = mEpgUrlInput.getText().toString().trim();
         AppConfig.setEpgUrl(url);
         Toast.makeText(getContext(), R.string.epg_url_saved, Toast.LENGTH_SHORT).show();
+        mHost.onConfigurationChanged();
+    }
+
+    private void saveUserAgent() {
+        String raw = mUserAgentInput.getText().toString();
+        String sanitized = AppConfig.sanitizeUserAgent(raw);
+        if (sanitized == null) {
+            Toast.makeText(getContext(), R.string.user_agent_invalid, Toast.LENGTH_SHORT).show();
+            return;
+        }
+        AppConfig.setUserAgent(sanitized);
+        mUserAgentInput.setText(sanitized);
+        Toast.makeText(getContext(), R.string.user_agent_saved, Toast.LENGTH_SHORT).show();
         mHost.onConfigurationChanged();
     }
 

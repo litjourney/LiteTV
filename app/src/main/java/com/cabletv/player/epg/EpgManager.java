@@ -1135,6 +1135,10 @@ public class EpgManager {
             connection.setConnectTimeout(CONNECT_TIMEOUT_MS);
             connection.setReadTimeout(READ_TIMEOUT_MS);
             connection.setInstanceFollowRedirects(false);
+            String userAgent = AppConfig.getUserAgent();
+            if (userAgent != null && !userAgent.isEmpty()) {
+                connection.setRequestProperty("User-Agent", userAgent);
+            }
             int code = connection.getResponseCode();
             if (code >= 300 && code < 400) {
                 String location = connection.getHeaderField("Location");

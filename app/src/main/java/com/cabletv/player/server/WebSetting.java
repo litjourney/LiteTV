@@ -25,6 +25,8 @@ enum WebSetting {
     VIDEO_RENDER_MODE("video_render_mode", "app_video_render_mode"),
     VIDEO_DECODE_MODE("video_decode_mode", "app_video_decode_mode"),
     VIDEO_TUNNELING("video_tunneling", "app_video_tunneling"),
+    USER_AGENT("user_agent", "app_user_agent"),
+    USER_AGENT_OVERRIDE("user_agent_override", "app_user_agent_override"),
     UPDATE_AUTO_CHECK("update_auto_check", "app_update_auto_check");
 
     /** The name used on the wire: JSON key, form field and JS variable alike. */

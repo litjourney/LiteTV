@@ -201,6 +201,9 @@ public class ConfigWebServer {
             } else if ("POST".equals(method) && "/config/playback".equals(path)) {
                 response = handlePlaybackPost(body);
                 contentType = "application/json";
+            } else if ("POST".equals(method) && "/config/user-agent".equals(path)) {
+                response = handleUserAgentPost(body);
+                contentType = "application/json";
             } else if ("POST".equals(method) && "/config/display".equals(path)) {
                 response = handleDisplayPost(body);
                 contentType = "application/json";
@@ -397,6 +400,8 @@ public class ConfigWebServer {
                 AppConfig.getVideoRenderMode() == AppConfig.RENDER_TEXTURE ? "texture" : "surface");
         config.addProperty("video_decode_mode", decodeModeName(AppConfig.getVideoDecodeMode()));
         config.addProperty("video_tunneling", AppConfig.isTunnelingEnabled());
+        config.addProperty("user_agent", AppConfig.getUserAgent());
+        config.addProperty("user_agent_override", AppConfig.isUserAgentOverrideEnabled());
         // Update state, so the page can show what the television knows without polling it.
         config.addProperty("app_version_name", appContext == null ? "" : AppVersion.name(appContext));
         config.addProperty("app_version_code", appContext == null ? 0 : AppVersion.code(appContext));
@@ -549,6 +554,36 @@ public class ConfigWebServer {
         } catch (Exception e) {
             Log.e(TAG, "Error saving playback settings", e);
             return jsonResult(false, "Failed to save playback settings");
+        }
+    }
+
+    /**
+     * Saves the global User-Agent and whether it overrides per-channel User-Agents. An empty
+     * {@code user_agent} clears the global override and restores default headers. Applies
+     * immediately to playback, M3U fetches and EPG fetches.
+     */
+    private static String handleUserAgentPost(String body) {
+        try {
+            Map<String, String> params = parseFormData(body);
+            String rawUa = params.get("user_agent");
+            String override = params.get("user_agent_override");
+            if (!isValidFlag(override)) {
+                return jsonResult(false, "Invalid User-Agent override setting");
+            }
+            if (rawUa != null) {
+                String sanitized = AppConfig.sanitizeUserAgent(rawUa);
+                if (sanitized == null) {
+                    return jsonResult(false, "Invalid User-Agent (control characters or >512 chars)");
+                }
+                AppConfig.setUserAgent(sanitized);
+            }
+            if (override != null) {
+                AppConfig.setUserAgentOverrideEnabled("1".equals(override));
+            }
+            return jsonResult(true, "User-Agent saved");
+        } catch (Exception e) {
+            Log.e(TAG, "Error saving User-Agent", e);
+            return jsonResult(false, "Failed to save User-Agent");
         }
     }
 
