@@ -29,6 +29,7 @@ public class ChannelRepository {
     private static final String TAG = "ChannelRepository";
     private static final String CACHE_DIR = "playlist_cache";
     private static final String CACHE_FILE = "playlist.m3u";
+    private static final String CACHE_URL_FILE = "playlist.url";
     private static final int CONNECT_TIMEOUT_MS = 8000;
     private static final int READ_TIMEOUT_MS = 8000;
     private static final int MAX_REDIRECTS = 5;
@@ -41,10 +42,13 @@ public class ChannelRepository {
     /** Set whenever reload() is called while another load is already running so changes are never dropped. */
     private final AtomicBoolean mReloadPending = new AtomicBoolean(false);
     private final File mCacheFile;
+    private final File mCacheUrlFile;
 
     private volatile List<ChannelGroup> mChannels = Collections.emptyList();
     private volatile List<Channel> mFlatChannels = Collections.emptyList();
     private volatile OnLoadFailedListener mLoadFailedListener;
+    private volatile String mLastPublishedContent;
+    private volatile boolean mLastPublishedMerge;
 
     public interface OnChannelsChangedListener {
         void onChannelsChanged(List<ChannelGroup> channels);
@@ -69,6 +73,7 @@ public class ChannelRepository {
             Log.w(TAG, "Cannot create playlist cache dir: " + cacheDir);
         }
         mCacheFile = new File(cacheDir, CACHE_FILE);
+        mCacheUrlFile = new File(cacheDir, CACHE_URL_FILE);
     }
 
     public void addListener(OnChannelsChangedListener listener) {
@@ -118,10 +123,13 @@ public class ChannelRepository {
     private void loadBlocking() {
         String m3uUrl = AppConfig.getM3uUrl();
         String m3uFilePath = AppConfig.getM3uFilePath();
+        boolean mergeEnabled = AppConfig.isMergeSameNameChannelsEnabled();
 
         String content = null;
         String failure = null;
         boolean fromNetwork = false;
+        boolean servedCacheEagerly = false;
+        String downloadUrl = null;
 
         if (!TextUtils.isEmpty(m3uFilePath) && new File(m3uFilePath).exists()) {
             content = readFileQuietly(new File(m3uFilePath));
@@ -131,12 +139,29 @@ public class ChannelRepository {
         } else if (!TextUtils.isEmpty(m3uUrl)) {
             // A copied browser address points at a page showing the file, not the file: download
             // it and the playlist parses to nothing. Correct it before fetching.
-            String downloadUrl = M3uParser.normalizePlaylistUrl(m3uUrl);
+            downloadUrl = M3uParser.normalizePlaylistUrl(m3uUrl);
             if (!downloadUrl.equals(m3uUrl)) {
                 Log.i(TAG, "Playlist address corrected for download: " + downloadUrl);
             }
+
+            // Stale-while-revalidate on cold start: publish the cached playlist immediately so
+            // playback starts in milliseconds instead of waiting for the network fetch, then
+            // refresh in the background and republish only if the remote content actually changed.
+            if (mChannels.isEmpty() && cacheMatchesUrl(downloadUrl)) {
+                String cachedContent = readFileQuietly(mCacheFile);
+                List<ChannelGroup> cached = parseQuietly(cachedContent, mergeEnabled);
+                if (cached != null) {
+                    Log.i(TAG, "Serving cached playlist on cold start; refreshing in background");
+                    AppConfig.setM3uEpgUrls(M3uParser.parseEpgUrls(cachedContent, downloadUrl));
+                    mLastPublishedContent = cachedContent;
+                    mLastPublishedMerge = mergeEnabled;
+                    publish(cached);
+                    servedCacheEagerly = true;
+                }
+            }
+
             try {
-                content = loadFromUrl(downloadUrl);
+                content = fetchUrl(downloadUrl);
                 fromNetwork = true;
             } catch (Exception e) {
                 Log.e(TAG, "Error loading URL: " + downloadUrl, e);
@@ -149,16 +174,28 @@ public class ChannelRepository {
             return;
         }
 
-        List<ChannelGroup> parsed = parseQuietly(content);
+        if (fromNetwork && servedCacheEagerly && content != null
+                && content.equals(mLastPublishedContent)
+                && mergeEnabled == mLastPublishedMerge) {
+            // Remote playlist is identical to the cached copy already playing: refresh metadata
+            // quietly without interrupting playback or flickering the channel list.
+            saveToCache(content, downloadUrl);
+            Log.d(TAG, "Background playlist refresh unchanged; skipping redundant republish");
+            return;
+        }
+
+        List<ChannelGroup> parsed = parseQuietly(content, mergeEnabled);
         if (parsed != null) {
             // Whatever we are about to show, its header is the truth for "EPG embedded in the
             // playlist": keep it in sync so the EPG manager can fall back to it. The base URL
             // is only meaningful for a URL-loaded playlist, which is what relative paths imply.
-            AppConfig.setM3uEpgUrls(M3uParser.parseEpgUrls(content,
-                    M3uParser.normalizePlaylistUrl(m3uUrl)));
+            String baseForEpg = downloadUrl != null ? downloadUrl : M3uParser.normalizePlaylistUrl(m3uUrl);
+            AppConfig.setM3uEpgUrls(M3uParser.parseEpgUrls(content, baseForEpg));
             if (fromNetwork) {
-                saveToCache(content);
+                saveToCache(content, downloadUrl);
             }
+            mLastPublishedContent = content;
+            mLastPublishedMerge = mergeEnabled;
             publish(parsed);
             return;
         }
@@ -168,12 +205,22 @@ public class ChannelRepository {
                     : "Playlist is empty or could not be parsed";
         }
 
+        if (servedCacheEagerly) {
+            // Cached playlist was already published and is currently playing: notify the failure
+            // without restarting playback a second time.
+            Log.w(TAG, "Background playlist refresh failed, keeping cached copy: " + failure);
+            notifyLoadFailed(failure, true);
+            return;
+        }
+
         // Network or parsing failed: fall back to the last playlist that did work.
         String cachedContent = readFileQuietly(mCacheFile);
-        List<ChannelGroup> cached = parseQuietly(cachedContent);
+        List<ChannelGroup> cached = parseQuietly(cachedContent, mergeEnabled);
         if (cached != null) {
             Log.w(TAG, "Serving cached playlist after failure: " + failure);
             AppConfig.setM3uEpgUrls(M3uParser.parseEpgUrls(cachedContent, m3uUrl));
+            mLastPublishedContent = cachedContent;
+            mLastPublishedMerge = mergeEnabled;
             publish(cached);
             notifyLoadFailed(failure, true);
         } else {
@@ -182,14 +229,30 @@ public class ChannelRepository {
         }
     }
 
+    /** Hook for tests to stub remote fetches without touching real sockets. */
+    String fetchUrl(String downloadUrl) throws IOException {
+        return loadFromUrl(downloadUrl);
+    }
+
+    private boolean cacheMatchesUrl(String downloadUrl) {
+        if (!mCacheFile.exists() || TextUtils.isEmpty(downloadUrl)) {
+            return false;
+        }
+        if (!mCacheUrlFile.exists()) {
+            // Upgrade from older builds that wrote playlist.m3u without a sidecar URL marker.
+            return true;
+        }
+        String cachedUrl = readFileQuietly(mCacheUrlFile);
+        return cachedUrl != null && downloadUrl.equals(cachedUrl.trim());
+    }
+
     /** @return parsed groups, or null when the content is missing, empty or channel-less. */
-    private List<ChannelGroup> parseQuietly(String content) {
+    private List<ChannelGroup> parseQuietly(String content, boolean mergeEnabled) {
         if (content == null || content.isEmpty()) {
             return null;
         }
         try {
-            List<ChannelGroup> groups = M3uParser.parse(content,
-                    AppConfig.isMergeSameNameChannelsEnabled());
+            List<ChannelGroup> groups = M3uParser.parse(content, mergeEnabled);
             if (groups == null || groups.isEmpty()) {
                 return null;
             }
@@ -323,7 +386,7 @@ public class ChannelRepository {
         return text;
     }
 
-    private void saveToCache(String content) {
+    private void saveToCache(String content, String sourceUrl) {
         File tmp = new File(mCacheFile.getParentFile(), CACHE_FILE + ".tmp");
         try {
             OutputStream out = new FileOutputStream(tmp);
@@ -341,10 +404,38 @@ public class ChannelRepository {
                 //noinspection ResultOfMethodCallIgnored
                 tmp.delete();
             } else {
+                writeCacheUrl(sourceUrl);
                 Log.d(TAG, "Playlist cached to " + mCacheFile.getAbsolutePath());
             }
         } catch (Exception e) {
             Log.e(TAG, "Error caching playlist", e);
+            //noinspection ResultOfMethodCallIgnored
+            tmp.delete();
+        }
+    }
+
+    private void writeCacheUrl(String sourceUrl) {
+        if (TextUtils.isEmpty(sourceUrl)) {
+            return;
+        }
+        File tmp = new File(mCacheUrlFile.getParentFile(), CACHE_URL_FILE + ".tmp");
+        try {
+            OutputStream out = new FileOutputStream(tmp);
+            try {
+                out.write(sourceUrl.getBytes("UTF-8"));
+                out.flush();
+            } finally {
+                closeQuietly(out);
+            }
+            if (mCacheUrlFile.exists() && !mCacheUrlFile.delete()) {
+                Log.w(TAG, "Cannot replace cached playlist URL marker");
+            }
+            if (!tmp.renameTo(mCacheUrlFile)) {
+                //noinspection ResultOfMethodCallIgnored
+                tmp.delete();
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "Error writing playlist URL marker", e);
             //noinspection ResultOfMethodCallIgnored
             tmp.delete();
         }

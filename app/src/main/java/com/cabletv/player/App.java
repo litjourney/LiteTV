@@ -29,6 +29,7 @@ public class App extends Application {
     public void onCreate() {
         super.onCreate();
         Hawk.init(this).build();
+        AppConfig.clearCache();
         // Old Android releases cannot validate the chains GitHub and Let's Encrypt use now; this
         // registers the trust store lazily and warms it off the main thread so cold launch stays
         // fast instead of reading the full system CA store synchronously on the UI thread.

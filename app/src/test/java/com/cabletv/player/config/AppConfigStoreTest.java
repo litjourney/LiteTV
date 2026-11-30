@@ -120,4 +120,48 @@ public class AppConfigStoreTest {
 
         assertEquals("http://example.com/still-written.m3u", AppConfig.getM3uUrl());
     }
+
+    @Test
+    public void memoryCache_avoidsRepeatedStoreReadsAndInvalidatesOnWriteOrClear() {
+        final int[] reads = {0};
+        SettingsStore countingStore = new SettingsStore() {
+            private final MemoryStore delegate = new MemoryStore();
+
+            @Override
+            public <T> T get(String key, T defaultValue) {
+                reads[0]++;
+                return delegate.get(key, defaultValue);
+            }
+
+            @Override
+            public void put(String key, Object value) {
+                delegate.put(key, value);
+            }
+
+            @Override
+            public void remove(String key) {
+                delegate.remove(key);
+            }
+        };
+
+        AppConfig.useStore(countingStore);
+        assertTrue(AppConfig.isEpgDisplayEnabled());
+        assertEquals(1, reads[0]);
+
+        // Repeated reads on hot UI paths must hit memory cache with zero store lookups.
+        for (int i = 0; i < 20; i++) {
+            assertTrue(AppConfig.isEpgDisplayEnabled());
+        }
+        assertEquals("cached setting must not re-read underlying store", 1, reads[0]);
+
+        // Write updates cache immediately.
+        AppConfig.setEpgDisplayEnabled(false);
+        assertFalse(AppConfig.isEpgDisplayEnabled());
+        assertEquals(1, reads[0]);
+
+        // clearCache forces a fresh store read.
+        AppConfig.clearCache();
+        assertFalse(AppConfig.isEpgDisplayEnabled());
+        assertEquals(2, reads[0]);
+    }
 }

@@ -15,6 +15,24 @@ public class AppConfig {
     /** Where the values live; swapped for an in-memory store by tests. */
     private static volatile SettingsStore sStore = new HawkStore();
 
+    /**
+     * In-memory read-through cache so hot UI paths (RecyclerView onBindViewHolder, HUD ticks,
+     * playback header resolution) never repeat Hawk decryption and Gson parsing on the main thread.
+     */
+    private static final java.util.concurrent.ConcurrentHashMap<String, Object> sCache =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    private static final Object NULL_SENTINEL = new Object();
+
+    /** Coalesces rapid channel-zapping writes of last_channel_url off the main thread. */
+    private static final java.util.concurrent.atomic.AtomicReference<String> sPendingLastChannelUrl =
+            new java.util.concurrent.atomic.AtomicReference<>();
+    private static final java.util.concurrent.ExecutorService sAsyncWriteExecutor =
+            java.util.concurrent.Executors.newSingleThreadExecutor(runnable -> {
+                Thread t = new Thread(runnable, "config-io");
+                t.setDaemon(true);
+                return t;
+            });
+
     /** Told which setting changed whenever one is written. */
     public interface OnSettingsChangedListener {
         void onSettingsChanged(java.util.Set<String> keys);
@@ -33,10 +51,17 @@ public class AppConfig {
         sListeners.remove(listener);
     }
 
+    /** Clears the read-through memory cache (called on Application startup and store swaps). */
+    public static void clearCache() {
+        sPendingLastChannelUrl.set(null);
+        sCache.clear();
+    }
+
     /** Swaps the storage. Tests inject {@link MemoryStore}; production never calls this. */
     public static void useStore(SettingsStore store) {
         if (store != null) {
             sStore = store;
+            clearCache();
         }
     }
 
@@ -76,8 +101,15 @@ public class AppConfig {
         return keys.contains(SIDEBAR_OPACITY_KEY);
     }
 
+    @SuppressWarnings("unchecked")
     private static <T> T read(String key, T defaultValue) {
-        return sStore.get(key, defaultValue);
+        Object cached = sCache.get(key);
+        if (cached != null) {
+            return cached == NULL_SENTINEL ? defaultValue : (T) cached;
+        }
+        T value = sStore.get(key, defaultValue);
+        sCache.put(key, value != null ? value : NULL_SENTINEL);
+        return value;
     }
 
     /**
@@ -88,7 +120,12 @@ public class AppConfig {
      * drifted out of step with the settings it was watching.
      */
     private static void write(String key, Object value) {
+        sCache.put(key, value != null ? value : NULL_SENTINEL);
         sStore.put(key, value);
+        notifyListeners(key);
+    }
+
+    private static void notifyListeners(String key) {
         if (sListeners.isEmpty()) {
             return;
         }
@@ -183,7 +220,7 @@ public class AppConfig {
     /** EPG feed URLs the playlist itself declared, in playlist order (first is primary). */
     public static List<String> getM3uEpgUrls() {
         List<String> urls = read(M3U_EPG_URLS_KEY, null);
-        return urls != null ? urls : new ArrayList<String>();
+        return urls != null ? new ArrayList<>(urls) : new ArrayList<String>();
     }
 
     public static void setM3uEpgUrls(List<String> urls) {
@@ -329,8 +366,27 @@ public class AppConfig {
         return read(LAST_CHANNEL_URL_KEY, "");
     }
 
+    /**
+     * Updates the remembered channel immediately in memory and persists it off the main thread
+     * when backed by Hawk, so rapid channel zapping never stalls on synchronous encrypted disk IO.
+     */
     public static void setLastChannelUrl(String url) {
-        write(LAST_CHANNEL_URL_KEY, url);
+        String safe = url == null ? "" : url;
+        sCache.put(LAST_CHANNEL_URL_KEY, safe);
+        SettingsStore store = sStore;
+        if (store instanceof HawkStore) {
+            if (sPendingLastChannelUrl.getAndSet(safe) == null) {
+                sAsyncWriteExecutor.execute(() -> {
+                    String latest = sPendingLastChannelUrl.getAndSet(null);
+                    if (latest != null && sStore == store) {
+                        store.put(LAST_CHANNEL_URL_KEY, latest);
+                    }
+                });
+            }
+        } else {
+            store.put(LAST_CHANNEL_URL_KEY, safe);
+        }
+        notifyListeners(LAST_CHANNEL_URL_KEY);
     }
 
     /**
@@ -339,7 +395,7 @@ public class AppConfig {
      */
     public static List<String> getFavoriteChannels() {
         List<String> names = read(FAVORITE_CHANNELS_KEY, null);
-        return names != null ? names : new ArrayList<String>();
+        return names != null ? new ArrayList<>(names) : new ArrayList<String>();
     }
 
     public static void setFavoriteChannels(List<String> names) {
