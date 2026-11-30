@@ -1,0 +1,22 @@
+.github/workflows/ci.yml
+  h_949ff3f136be2d 1-121
+.github/workflows/release.yml
+  h_949ff3f136be2d 1-266
+app/build.gradle
+  h_949ff3f136be2d 21,23-24,41-50
+gradle.properties.example
+  h_949ff3f136be2d 34
+scripts/make-update-json.sh
+  h_949ff3f136be2d 59-63
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.24",
+  "base_commit_sha": "f0b91a5d5f9e246d41b7294f6476081231d88db0",
+  "prompts": {},
+  "humans": {
+    "h_949ff3f136be2d": {
+      "author": "litjourney <litjourney@users.noreply.github.com>"
+    }
+  }
+}
