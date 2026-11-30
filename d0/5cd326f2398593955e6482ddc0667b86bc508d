@@ -1,0 +1,22 @@
+app/build.gradle
+  h_a00a85d011fd79 70
+app/src/main/res/values/styles.xml
+  h_a00a85d011fd79 4-6,10-12
+player/src/main/java/xyz/doikki/videoplayer/player/PlayerFactory.java
+  h_a00a85d011fd79 9
+player/src/main/java/xyz/doikki/videoplayer/player/VideoView.java
+  h_a00a85d011fd79 845,848,979,993
+player/src/main/java/xyz/doikki/videoplayer/player/VideoViewConfig.java
+  h_a00a85d011fd79 4,59
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.24",
+  "base_commit_sha": "d05cd326f2398593955e6482ddc0667b86bc508d",
+  "prompts": {},
+  "humans": {
+    "h_a00a85d011fd79": {
+      "author": "111557 <wanghao111557@wywk.cn>"
+    }
+  }
+}

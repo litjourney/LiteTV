@@ -1,0 +1,22 @@
+app/src/main/java/com/cabletv/player/App.java
+  h_a00a85d011fd79 32
+app/src/main/java/com/cabletv/player/config/AppConfig.java
+  h_a00a85d011fd79 18-35,54-59,64,104,106-112,123,125-128,223,369-372,374-389,398
+app/src/main/java/com/cabletv/player/config/ChannelRepository.java
+  h_a00a85d011fd79 32,45,50-51,76,126,131-132,142,146-162,164,177-187,192-193,195,197-198,208-215,218,222-223,232-248,250,255,389,407,417-443
+app/src/test/java/com/cabletv/player/config/AppConfigStoreTest.java
+  h_a00a85d011fd79 123-166
+app/src/test/java/com/cabletv/player/config/ChannelRepositoryCacheFirstTest.java
+  h_a00a85d011fd79 1-203
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.24",
+  "base_commit_sha": "f2f26d1cce01d8ecc2c951e453205ce4e0c336a3",
+  "prompts": {},
+  "humans": {
+    "h_a00a85d011fd79": {
+      "author": "111557 <wanghao111557@wywk.cn>"
+    }
+  }
+}

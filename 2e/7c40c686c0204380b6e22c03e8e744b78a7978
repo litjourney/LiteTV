@@ -1,0 +1,36 @@
+app/src/main/AndroidManifest.xml
+  h_a00a85d011fd79 49
+app/src/main/java/com/cabletv/player/config/AppConfig.java
+  h_a00a85d011fd79 57-66,115-116
+app/src/main/java/com/cabletv/player/config/ChannelRepository.java
+  h_a00a85d011fd79 34,41-42,95,97,102-104,109-113,221-260,262-279
+app/src/main/java/com/cabletv/player/epg/EpgManager.java
+  h_a00a85d011fd79 204-207,210-213,233-251,261-289,296-315,318,379,389,391-396,402-404,418-422,475-477,479-495,499-503,520-522,836-849,856-861,867-875,877-879,899-903
+app/src/main/java/com/cabletv/player/ui/ChannelListComponent.java
+  h_a00a85d011fd79 357-364,467-470
+app/src/main/java/com/cabletv/player/ui/MainActivity.java
+  h_a00a85d011fd79 201-205,373-375,377-378,659,744,783-784,799-802,825,831-835,837-840,1643,1678,1685,1708,1982,2031-2046,2049-2051,2067,2069-2073,2082-2088
+app/src/main/java/com/cabletv/player/ui/SettingsPanel.java
+  h_a00a85d011fd79 363,943-946,952-958,966-1053
+app/src/main/java/com/cabletv/player/update/UpdateManager.java
+  h_a00a85d011fd79 148,181-182,185,192
+app/src/test/java/com/cabletv/player/config/ChannelRepositoryRedirectAndQueueTest.java
+  h_a00a85d011fd79 1-132
+app/src/test/java/com/cabletv/player/epg/EpgDiypAndMergeTest.java
+  h_a00a85d011fd79 1-180
+app/src/test/java/com/cabletv/player/ui/SettingsPanelTest.java
+  h_a00a85d011fd79 300-329
+app/src/test/java/com/cabletv/player/update/UpdateManagerVersionGuardTest.java
+  h_a00a85d011fd79 1-99
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.24",
+  "base_commit_sha": "2e7c40c686c0204380b6e22c03e8e744b78a7978",
+  "prompts": {},
+  "humans": {
+    "h_a00a85d011fd79": {
+      "author": "111557 <wanghao111557@wywk.cn>"
+    }
+  }
+}
