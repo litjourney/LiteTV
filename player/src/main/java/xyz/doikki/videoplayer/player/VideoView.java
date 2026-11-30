@@ -31,7 +31,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
-import xyz.doikki.videoplayer.controller.BaseVideoController;
 import xyz.doikki.videoplayer.controller.MediaPlayerControl;
 import xyz.doikki.videoplayer.render.IRenderView;
 import xyz.doikki.videoplayer.render.RenderViewFactory;
@@ -48,8 +47,6 @@ public class VideoView<P extends AbstractPlayer> extends FrameLayout
 
     protected P mMediaPlayer;//播放器
     protected PlayerFactory<P> mPlayerFactory;//工厂类，用于实例化播放核心
-    @Nullable
-    protected BaseVideoController mVideoController;//控制器
 
     /**
      * 真正承载播放器视图的容器
@@ -115,12 +112,6 @@ public class VideoView<P extends AbstractPlayer> extends FrameLayout
     protected List<OnStateChangeListener> mOnStateChangeListeners;
 
     /**
-     * 进度管理器，设置之后播放器会记录播放进度，以便下次播放恢复进度
-     */
-    @Nullable
-    protected ProgressManager mProgressManager;
-
-    /**
      * 循环播放
      */
     protected boolean mIsLooping;
@@ -144,7 +135,6 @@ public class VideoView<P extends AbstractPlayer> extends FrameLayout
         //读取全局配置
         VideoViewConfig config = VideoViewManager.getConfig();
         mEnableAudioFocus = config.mEnableAudioFocus;
-        mProgressManager = config.mProgressManager;
         mPlayerFactory = config.mPlayerFactory;
         mCurrentScreenScaleType = config.mScreenScaleType;
         mRenderViewFactory = config.mRenderViewFactory;
@@ -198,33 +188,14 @@ public class VideoView<P extends AbstractPlayer> extends FrameLayout
      * @return 是否成功开始播放
      */
     protected boolean startPlay() {
-        //如果要显示移动网络提示则不继续播放
-        if (showNetWarning()) {
-            //中止播放
-            setPlayState(STATE_START_ABORT);
-            return false;
-        }
         //监听音频焦点改变
         if (mEnableAudioFocus) {
             mAudioFocusHelper = new AudioFocusHelper(this);
-        }
-        //读取播放进度
-        if (mProgressManager != null) {
-            mCurrentPosition = mProgressManager.getSavedProgress(mProgressKey == null ? mUrl : mProgressKey);
         }
         initPlayer();
         addDisplay();
         startPrepare(false);
         return true;
-    }
-
-    /**
-     * 是否显示移动网络提示，可在Controller中配置
-     */
-    protected boolean showNetWarning() {
-        //播放本地数据源时不检测网络
-        if (isLocalDataSource()) return false;
-        return mVideoController != null && mVideoController.showNetWarning();
     }
 
     /**
@@ -438,8 +409,6 @@ public class VideoView<P extends AbstractPlayer> extends FrameLayout
             }
             //关闭屏幕常亮
             mPlayerContainer.setKeepScreenOn(false);
-            //保存播放进度
-            saveProgress();
             //重置播放进度
             mCurrentPosition = 0;
             //切换转态
@@ -447,16 +416,6 @@ public class VideoView<P extends AbstractPlayer> extends FrameLayout
         }
         mVideoSize[0] = 0;
         mVideoSize[1] = 0;
-    }
-
-    /**
-     * 保存播放进度
-     */
-    protected void saveProgress() {
-        if (mProgressManager != null && mCurrentPosition > 0) {
-            L.d("saveProgress: " + mCurrentPosition);
-            mProgressManager.saveProgress(mProgressKey == null ? mUrl : mProgressKey, mCurrentPosition);
-        }
     }
 
     /**
@@ -620,10 +579,6 @@ public class VideoView<P extends AbstractPlayer> extends FrameLayout
     public void onCompletion() {
         mPlayerContainer.setKeepScreenOn(false);
         mCurrentPosition = 0;
-        if (mProgressManager != null) {
-            //播放完成，清除进度
-            mProgressManager.saveProgress(mProgressKey == null ? mUrl : mProgressKey, 0);
-        }
         setPlayState(STATE_PLAYBACK_COMPLETED);
     }
 
@@ -750,13 +705,6 @@ public class VideoView<P extends AbstractPlayer> extends FrameLayout
         if (mMediaPlayer != null) {
             mMediaPlayer.setVolume(v1, v2);
         }
-    }
-
-    /**
-     * 设置进度管理器，用于保存播放进度
-     */
-    public void setProgressManager(@Nullable ProgressManager progressManager) {
-        this.mProgressManager = progressManager;
     }
 
     /**
@@ -894,19 +842,10 @@ public class VideoView<P extends AbstractPlayer> extends FrameLayout
     }
 
     /**
-     * 获取Activity，优先通过Controller去获取Activity
+     * 获取Activity
      */
     protected Activity getActivity() {
-        Activity activity;
-        if (mVideoController != null) {
-            activity = PlayerUtils.scanForActivity(mVideoController.getContext());
-            if (activity == null) {
-                activity = PlayerUtils.scanForActivity(getContext());
-            }
-        } else {
-            activity = PlayerUtils.scanForActivity(getContext());
-        }
-        return activity;
+        return PlayerUtils.scanForActivity(getContext());
     }
 
     /**
@@ -976,21 +915,6 @@ public class VideoView<P extends AbstractPlayer> extends FrameLayout
     }
 
     /**
-     * 设置控制器，传null表示移除控制器
-     */
-    public void setVideoController(@Nullable BaseVideoController mediaController) {
-        mPlayerContainer.removeView(mVideoController);
-        mVideoController = mediaController;
-        if (mediaController != null) {
-            mediaController.setMediaPlayer(this);
-            LayoutParams params = new LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.MATCH_PARENT);
-            mPlayerContainer.addView(mVideoController, params);
-        }
-    }
-
-    /**
      * 设置视频比例
      */
     @Override
@@ -1052,13 +976,10 @@ public class VideoView<P extends AbstractPlayer> extends FrameLayout
     }
 
     /**
-     * 向Controller设置播放状态，用于控制Controller的ui展示
+     * 通知监听器播放状态变化
      */
     protected void setPlayState(int playState) {
         mCurrentPlayState = playState;
-        if (mVideoController != null) {
-            mVideoController.setPlayState(playState);
-        }
         if (mOnStateChangeListeners != null) {
             for (OnStateChangeListener l : PlayerUtils.getSnapshot(mOnStateChangeListeners)) {
                 if (l != null) {
@@ -1069,13 +990,10 @@ public class VideoView<P extends AbstractPlayer> extends FrameLayout
     }
 
     /**
-     * 向Controller设置播放器状态，包含全屏状态和非全屏状态
+     * 通知监听器播放器状态变化，包含全屏状态和非全屏状态
      */
     protected void setPlayerState(int playerState) {
         mCurrentPlayerState = playerState;
-        if (mVideoController != null) {
-            mVideoController.setPlayerState(playerState);
-        }
         if (mOnStateChangeListeners != null) {
             for (OnStateChangeListener l : PlayerUtils.getSnapshot(mOnStateChangeListeners)) {
                 if (l != null) {
@@ -1146,20 +1064,5 @@ public class VideoView<P extends AbstractPlayer> extends FrameLayout
         if (mOnStateChangeListeners != null) {
             mOnStateChangeListeners.clear();
         }
-    }
-
-    /**
-     * 改变返回键逻辑，用于activity
-     */
-    public boolean onBackPressed() {
-        return mVideoController != null && mVideoController.onBackPressed();
-    }
-
-    @Override
-    protected Parcelable onSaveInstanceState() {
-        L.d("onSaveInstanceState: " + mCurrentPosition);
-        //activity切到后台后可能被系统回收，故在此处进行进度保存
-        saveProgress();
-        return super.onSaveInstanceState();
     }
 }

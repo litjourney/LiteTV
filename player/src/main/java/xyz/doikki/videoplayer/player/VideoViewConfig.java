@@ -1,8 +1,7 @@
 package xyz.doikki.videoplayer.player;
 
 
-import androidx.annotation.Nullable;
-
+import xyz.doikki.videoplayer.exo.ExoMediaPlayerFactory;
 import xyz.doikki.videoplayer.render.RenderViewFactory;
 import xyz.doikki.videoplayer.render.SurfaceRenderViewFactory;
 
@@ -33,8 +32,6 @@ public class VideoViewConfig {
 
     public final boolean mIsEnableLog;
 
-    public final ProgressManager mProgressManager;
-
     public final PlayerFactory mPlayerFactory;
 
     public final int mScreenScaleType;
@@ -57,11 +54,9 @@ public class VideoViewConfig {
         mEnableOrientation = builder.mEnableOrientation;
         mPlayOnMobileNetwork = builder.mPlayOnMobileNetwork;
         mEnableAudioFocus = builder.mEnableAudioFocus;
-        mProgressManager = builder.mProgressManager;
         mScreenScaleType = builder.mScreenScaleType;
         if (builder.mPlayerFactory == null) {
-            //默认为AndroidMediaPlayer
-            mPlayerFactory = AndroidMediaPlayerFactory.create();
+            mPlayerFactory = ExoMediaPlayerFactory.create();
         } else {
             mPlayerFactory = builder.mPlayerFactory;
         }
@@ -84,7 +79,6 @@ public class VideoViewConfig {
         private boolean mPlayOnMobileNetwork = true;
         private boolean mEnableOrientation;
         private boolean mEnableAudioFocus = true;
-        private ProgressManager mProgressManager;
         private PlayerFactory mPlayerFactory;
         private int mScreenScaleType;
         private RenderViewFactory mRenderViewFactory;
@@ -113,14 +107,6 @@ public class VideoViewConfig {
          */
         public Builder setEnableAudioFocus(boolean enableAudioFocus) {
             mEnableAudioFocus = enableAudioFocus;
-            return this;
-        }
-
-        /**
-         * 设置进度管理器，用于保存播放进度
-         */
-        public Builder setProgressManager(@Nullable ProgressManager progressManager) {
-            mProgressManager = progressManager;
             return this;
         }
 
