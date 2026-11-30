@@ -48,30 +48,33 @@ public class UpdateManagerVersionGuardTest {
         String abi = android.os.Build.SUPPORTED_ABIS.length > 0
                 ? android.os.Build.SUPPORTED_ABIS[0] : "x86";
         return "{\"versionCode\":" + versionCode + ",\"versionName\":\"" + versionName + "\","
-                + "\"variants\":{\"" + abi + "\":{\"url\":\"https://github.com/vibe4free/LiteTV/"
+                + "\"variants\":{\"" + abi + "\":{\"url\":\"https://github.com/litjourney/LiteTV/"
                 + "releases/download/v" + versionName + "/LiteTV.apk\","
                 + "\"sha256\":\"" + SHA + "\",\"size\":1000}}}";
     }
 
     @Test
     public void checkNowAndWait_publishesNormallyWhenNoConcurrentTransitionOccurs() {
+        int newerCode = AppVersion.code(mContext) + 10;
         UpdateManager manager = new UpdateManager(
-                new UpdateChecker(url -> manifestJson(999, "9.9.9")));
+                new UpdateChecker(url -> manifestJson(newerCode, "9.9.9")));
 
         manager.checkNowAndWait(mContext);
 
         assertEquals(UpdateState.UPDATE_AVAILABLE, manager.getStatus().state);
-        assertEquals(999, manager.getStatus().latestVersionCode);
+        assertEquals(newerCode, manager.getStatus().latestVersionCode);
     }
 
     @Test
     public void checkNowAndWait_discardsStaleResultWhenNewerStatePublishedMidFlight() throws Exception {
+        int newerCode = AppVersion.code(mContext) + 10;
+        int staleCode = newerCode - 1;
         File apk = Files.createTempFile("litetv-guard", ".apk").toFile();
         try (FileOutputStream out = new FileOutputStream(apk)) {
             out.write(new byte[]{1, 2, 3});
         }
         try {
-            UpdateManifest manifest = UpdateManifest.parse(manifestJson(999, "9.9.9"));
+            UpdateManifest manifest = UpdateManifest.parse(manifestJson(newerCode, "9.9.9"));
             UpdateStatus newerReady = UpdateStatus.available(
                     manifest, manifest.variantFor(android.os.Build.SUPPORTED_ABIS), 1L)
                     .withProgress(1000L, 1000L)
@@ -81,7 +84,7 @@ public class UpdateManagerVersionGuardTest {
             UpdateFetcher racingFetcher = url -> {
                 // Simulate a download finishing while the check is still in flight.
                 holder[0].publish(newerReady);
-                return manifestJson(998, "9.9.8");
+                return manifestJson(staleCode, "9.9.8");
             };
             UpdateManager manager = new UpdateManager(new UpdateChecker(racingFetcher));
             holder[0] = manager;
@@ -90,7 +93,7 @@ public class UpdateManagerVersionGuardTest {
 
             assertEquals("a late check must not roll back a newer state published mid-flight",
                     UpdateState.READY, manager.getStatus().state);
-            assertEquals(999, manager.getStatus().latestVersionCode);
+            assertEquals(newerCode, manager.getStatus().latestVersionCode);
         } finally {
             //noinspection ResultOfMethodCallIgnored
             apk.delete();
