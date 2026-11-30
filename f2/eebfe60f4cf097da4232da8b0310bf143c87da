@@ -1,0 +1,40 @@
+app/src/main/assets/web/index.html
+  h_a00a85d011fd79 369-394,619-646,897-925,1041-1042
+app/src/main/java/com/cabletv/player/config/AppConfig.java
+  h_a00a85d011fd79 51-52,57-63,124-127,424-516
+app/src/main/java/com/cabletv/player/config/ChannelRepository.java
+  h_a00a85d011fd79 217-220
+app/src/main/java/com/cabletv/player/epg/EpgManager.java
+  h_a00a85d011fd79 1138-1141
+app/src/main/java/com/cabletv/player/server/ConfigWebServer.java
+  h_a00a85d011fd79 204-206,403-404,560-589
+app/src/main/java/com/cabletv/player/server/WebSetting.java
+  h_a00a85d011fd79 28-29
+app/src/main/java/com/cabletv/player/ui/MainActivity.java
+  h_a00a85d011fd79 521,1226,1297,1805,1934,2020,2024-2029
+app/src/main/java/com/cabletv/player/ui/SettingsPanel.java
+  h_a00a85d011fd79 89-90,139-140,143,331-336,393-394,905-917
+app/src/main/res/layout/settings_panel.xml
+  h_a00a85d011fd79 467-551
+app/src/main/res/values-zh/strings.xml
+  h_a00a85d011fd79 168-173
+app/src/main/res/values/strings.xml
+  h_a00a85d011fd79 168-173
+app/src/test/java/com/cabletv/player/config/UserAgentConfigTest.java
+  h_a00a85d011fd79 1-138
+app/src/test/java/com/cabletv/player/server/ConfigWebServerTest.java
+  h_a00a85d011fd79 443-490
+app/src/test/java/com/cabletv/player/ui/SettingsPanelTest.java
+  h_a00a85d011fd79 274-299
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.24",
+  "base_commit_sha": "f2eebfe60f4cf097da4232da8b0310bf143c87da",
+  "prompts": {},
+  "humans": {
+    "h_a00a85d011fd79": {
+      "author": "111557 <wanghao111557@wywk.cn>"
+    }
+  }
+}
