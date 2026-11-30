@@ -1,0 +1,20 @@
+README.md
+  h_949ff3f136be2d 3,6,9,148
+app/src/main/java/com/cabletv/player/update/UpdateChecker.java
+  h_949ff3f136be2d 16
+app/src/test/java/com/cabletv/player/update/UpdateCheckerTest.java
+  h_949ff3f136be2d 25,79
+scripts/make-update-json.sh
+  h_949ff3f136be2d 35
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.24",
+  "base_commit_sha": "bf1d19fc12749b778ba87cca0e4b58542a143842",
+  "prompts": {},
+  "humans": {
+    "h_949ff3f136be2d": {
+      "author": "litjourney <litjourney@users.noreply.github.com>"
+    }
+  }
+}
