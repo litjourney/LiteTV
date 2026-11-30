@@ -1,0 +1,14 @@
+app/src/test/java/com/cabletv/player/update/UpdateManagerVersionGuardTest.java
+  h_949ff3f136be2d 51,58,60,65,70-71,77,87,96
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.24",
+  "base_commit_sha": "c2138de2ec6a30a8df75ce732539249003575365",
+  "prompts": {},
+  "humans": {
+    "h_949ff3f136be2d": {
+      "author": "litjourney <litjourney@users.noreply.github.com>"
+    }
+  }
+}
