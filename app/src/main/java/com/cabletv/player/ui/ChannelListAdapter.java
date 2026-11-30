@@ -20,10 +20,13 @@ import com.cabletv.player.config.ChannelNavigator;
 import com.cabletv.player.epg.EpgCache;
 import com.cabletv.player.epg.EpgManager;
 import com.cabletv.player.model.Channel;
+import android.graphics.drawable.Drawable;
 import android.util.Log;
 import com.bumptech.glide.Glide;
-import xyz.doikki.videoplayer.controller.ControlWrapper;
-import xyz.doikki.videoplayer.controller.IControlComponent;
+import com.bumptech.glide.load.DataSource;
+import com.bumptech.glide.load.engine.GlideException;
+import com.bumptech.glide.request.RequestListener;
+import com.bumptech.glide.request.target.Target;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.List;
@@ -44,6 +47,8 @@ public class ChannelListAdapter extends RecyclerView.Adapter<ChannelListAdapter.
     private int mCurrentIndex = -1;
     private int mSelectedIndex = 0;
     private boolean mFocusOnChannels = true;
+    /** True when at least one channel in the visible group carries a logo URL. */
+    private boolean mHasAnyLogo = false;
     private EpgManager mEpgManager;
     private RowClickCallback mRowClickCallback;
 
@@ -71,7 +76,20 @@ public class ChannelListAdapter extends RecyclerView.Adapter<ChannelListAdapter.
         mChannelNumbers = new ArrayList<>(flatIndices);
         mCurrentIndex = currentPosition;
         mSelectedIndex = selectedPosition;
+        mHasAnyLogo = hasAnyLogo(mChannels);
         notifyDataSetChanged();
+    }
+
+    static boolean hasAnyLogo(List<Channel> channels) {
+        if (channels == null) {
+            return false;
+        }
+        for (Channel channel : channels) {
+            if (channel != null && channel.logo != null && !channel.logo.trim().isEmpty()) {
+                return true;
+            }
+        }
+        return false;
     }
 
     public void setCurrentChannel(int position) {
@@ -95,16 +113,21 @@ public class ChannelListAdapter extends RecyclerView.Adapter<ChannelListAdapter.
         }
     }
 
-    /** Re-runs the bind pass on the next frame, so the subtitle marquee starts once the rows
-     *  know how wide they are. */
+    /** Re-runs the bind pass on the highlighted row next frame once it knows its measured width. */
     void rebindAfterLayout(android.view.ViewGroup list) {
-        list.post(() -> notifyDataSetChanged());
+        list.post(() -> {
+            if (mSelectedIndex >= 0 && mSelectedIndex < mChannels.size()) {
+                notifyItemChanged(mSelectedIndex);
+            }
+        });
     }
 
     public void setFocusOnChannels(boolean focus) {
         if (mFocusOnChannels != focus) {
             mFocusOnChannels = focus;
-            notifyDataSetChanged();
+            if (mSelectedIndex >= 0 && mSelectedIndex < mChannels.size()) {
+                notifyItemChanged(mSelectedIndex);
+            }
         }
     }
 
@@ -128,7 +151,7 @@ public class ChannelListAdapter extends RecyclerView.Adapter<ChannelListAdapter.
         int number = position < mChannelNumbers.size() ? mChannelNumbers.get(position) + 1 : 0;
         holder.setChannel(channel, number, position == mSelectedIndex, position == mCurrentIndex,
                 mEpgManager, mFocusOnChannels,
-                mNavigator != null && mNavigator.isFavorite(channel));
+                mNavigator != null && mNavigator.isFavorite(channel), mHasAnyLogo);
         holder.itemView.setOnClickListener(v -> {
             if (mRowClickCallback != null) {
                 mRowClickCallback.onRowClick(position);
@@ -243,60 +266,85 @@ public class ChannelListAdapter extends RecyclerView.Adapter<ChannelListAdapter.
             }
 
         void setChannel(Channel channel, int number, boolean isSelected, boolean isCurrent,
-                        EpgManager epgManager, boolean focusOnChannels, boolean isFavorite) {
+                        EpgManager epgManager, boolean focusOnChannels, boolean isFavorite,
+                        boolean hasAnyLogo) {
             nameView.setText(channel.name);
             numberView.setText(number > 0 ? String.valueOf(number) : "");
             favoriteView.setVisibility(isFavorite ? View.VISIBLE : View.GONE);
 
-            // Load logo
-            if (channel.logo != null && !channel.logo.isEmpty()) {
-                Glide.with(context)
-                        .load(channel.logo)
-                        .centerInside()
-                        .into(logoView);
+            // Collapse the logo slot completely on playlists with no logos so channel names align
+            // cleanly and gain extra width; on mixed playlists hide missing/failed logos without
+            // leaving an empty rounded box behind.
+            String logoUrl = channel.logo == null ? "" : channel.logo.trim();
+            if (!hasAnyLogo) {
+                clearLogo();
+                logoView.setVisibility(View.GONE);
+            } else if (!logoUrl.isEmpty()) {
+                logoView.setVisibility(View.VISIBLE);
+                try {
+                    Glide.with(context)
+                            .load(logoUrl)
+                            .centerInside()
+                            .listener(new RequestListener<Drawable>() {
+                                @Override
+                                public boolean onLoadFailed(@Nullable GlideException e, Object model,
+                                                            Target<Drawable> target,
+                                                            boolean isFirstResource) {
+                                    logoView.post(() -> logoView.setVisibility(View.INVISIBLE));
+                                    return false;
+                                }
+
+                                @Override
+                                public boolean onResourceReady(Drawable resource, Object model,
+                                                               Target<Drawable> target,
+                                                               DataSource dataSource,
+                                                               boolean isFirstResource) {
+                                    logoView.setVisibility(View.VISIBLE);
+                                    return false;
+                                }
+                            })
+                            .into(logoView);
+                } catch (Exception ignored) {
+                    logoView.setImageDrawable(null);
+                    logoView.setVisibility(View.INVISIBLE);
+                }
             } else {
-                logoView.setImageDrawable(null);
+                clearLogo();
+                logoView.setVisibility(View.INVISIBLE);
             }
 
+            float targetScale;
             if (isSelected && focusOnChannels) {
                 nameView.setTextColor(0xFF00E5FF);
                 numberView.setTextColor(0xFF00E5FF);
                 nameView.setTextSize(17);
                 container.setBackgroundResource(R.drawable.channel_item_selected_bg);
-                container.animate()
-                        .scaleX(1.03f)
-                        .scaleY(1.03f)
-                        .setDuration(150)
-                        .start();
+                targetScale = 1.03f;
             } else if (isSelected && !focusOnChannels) {
                 // Selected but focus on another panel - dimmer highlight
                 nameView.setTextColor(0xFF66E5FF);
                 numberView.setTextColor(0xFF66E5FF);
                 nameView.setTextSize(16);
                 container.setBackgroundResource(R.drawable.channel_item_selected_dim_bg);
-                container.animate()
-                        .scaleX(1.0f)
-                        .scaleY(1.0f)
-                        .setDuration(150)
-                        .start();
+                targetScale = 1.0f;
             } else if (isCurrent) {
                 nameView.setTextColor(0xFFFFFFFF);
                 numberView.setTextColor(0xFF00E676);
                 nameView.setTextSize(16);
                 container.setBackgroundColor(0x00000000);
-                container.animate()
-                        .scaleX(1.0f)
-                        .scaleY(1.0f)
-                        .setDuration(150)
-                        .start();
+                targetScale = 1.0f;
             } else {
                 nameView.setTextColor(0xFFE2E8F0);
                 numberView.setTextColor(0xFF64748B);
                 nameView.setTextSize(16);
                 container.setBackgroundColor(0x00000000);
+                targetScale = 1.0f;
+            }
+            if (Math.abs(container.getScaleX() - targetScale) > 0.001f
+                    || Math.abs(container.getScaleY() - targetScale) > 0.001f) {
                 container.animate()
-                        .scaleX(1.0f)
-                        .scaleY(1.0f)
+                        .scaleX(targetScale)
+                        .scaleY(targetScale)
                         .setDuration(150)
                         .start();
             }
@@ -316,6 +364,15 @@ public class ChannelListAdapter extends RecyclerView.Adapter<ChannelListAdapter.
             } else {
                 epgView.setVisibility(android.view.View.GONE);
             }
+        }
+
+        private void clearLogo() {
+            try {
+                Glide.with(context).clear(logoView);
+            } catch (Exception ignored) {
+                // Context may be torn down during shutdown.
+            }
+            logoView.setImageDrawable(null);
         }
 
         private int dp2px(int dp) {

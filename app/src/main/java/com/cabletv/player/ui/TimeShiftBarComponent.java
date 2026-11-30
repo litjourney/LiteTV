@@ -61,6 +61,8 @@ public class TimeShiftBarComponent extends FrameLayout {
     private OnSeekListener mSeekListener;
     private static final long AUTO_HIDE_MS = 6_000;
     private final Runnable mAutoHideRunnable = this::onAutoHide;
+    private final SimpleDateFormat mTimeFormat = new SimpleDateFormat("HH:mm", Locale.getDefault());
+    private final Date mDateBuffer = new Date();
     private boolean mAutoHidePending;
     private boolean mRateVisible;
 
@@ -332,6 +334,11 @@ public class TimeShiftBarComponent extends FrameLayout {
                     mLogoView.setVisibility(GONE);
                 }
             } else {
+                try {
+                    Glide.with(getContext()).clear(mLogoView);
+                } catch (Exception ignored) {
+                    // Best-effort cancel of any pending logo fetch for the previous channel.
+                }
                 mLogoView.setImageDrawable(null);
                 mLogoView.setVisibility(GONE);
             }
@@ -527,10 +534,12 @@ public class TimeShiftBarComponent extends FrameLayout {
     }
 
     private void updateLabels() {
-        SimpleDateFormat timeFmt = new SimpleDateFormat("HH:mm", Locale.getDefault());
-        mTargetLabel.setText(timeFmt.format(new Date(mPositionMs)));
-        mStartTimeLabel.setText(timeFmt.format(new Date(mWindowStartMs)));
-        mEndTimeLabel.setText(timeFmt.format(new Date(mWindowEndMs)));
+        mDateBuffer.setTime(mPositionMs);
+        mTargetLabel.setText(mTimeFormat.format(mDateBuffer));
+        mDateBuffer.setTime(mWindowStartMs);
+        mStartTimeLabel.setText(mTimeFormat.format(mDateBuffer));
+        mDateBuffer.setTime(mWindowEndMs);
+        mEndTimeLabel.setText(mTimeFormat.format(mDateBuffer));
         mTimeline.setPosition(mPositionMs);
         updateBehindLive();
     }

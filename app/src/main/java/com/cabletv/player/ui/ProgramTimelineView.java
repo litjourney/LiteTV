@@ -46,6 +46,7 @@ public class ProgramTimelineView extends View {
     private static final int TRACK_HEIGHT_DP = 8;
     private static final int PLAYHEAD_WIDTH_DP = 3;
     private static final float SEGMENT_GAP_DP = 1f;
+    private static final int COLOR_CYAN = 0xFF00E5FF;
 
     private final Paint mTrackPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint mSegmentPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -261,7 +262,7 @@ public class ProgramTimelineView extends View {
         // The playhead thumb: modern circular marker with cyan outer glow and white center
         float thumbRadius = dp2px(5.5f);
         float centerY = top + trackHeight / 2f;
-        mPlayheadPaint.setColor(Color.parseColor("#00E5FF"));
+        mPlayheadPaint.setColor(COLOR_CYAN);
         canvas.drawCircle(headX, centerY, thumbRadius, mPlayheadPaint);
         mPlayheadPaint.setColor(Color.WHITE);
         canvas.drawCircle(headX, centerY, dp2px(2.5f), mPlayheadPaint);

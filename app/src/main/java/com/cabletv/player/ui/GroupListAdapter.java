@@ -22,8 +22,6 @@ import com.cabletv.player.epg.EpgManager;
 import com.cabletv.player.model.Channel;
 import android.util.Log;
 import com.bumptech.glide.Glide;
-import xyz.doikki.videoplayer.controller.ControlWrapper;
-import xyz.doikki.videoplayer.controller.IControlComponent;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.List;
@@ -62,7 +60,9 @@ public class GroupListAdapter extends RecyclerView.Adapter<GroupListAdapter.Grou
     void setFocused(boolean focused) {
         if (mFocused != focused) {
             mFocused = focused;
-            notifyDataSetChanged();
+            if (mSelectedIndex >= 0 && mSelectedIndex < mNavigator.groupCount()) {
+                notifyItemChanged(mSelectedIndex);
+            }
         }
     }
 

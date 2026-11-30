@@ -114,6 +114,7 @@
     <string name="live_indicator">● LIVE 直播</string>
     <string name="display_section">显示</string>
     <string name="catchup_badge">回放标记</string>
+    <string name="catchup_badge_label">回看 ↺</string>
     <string name="catchup_badge_hint">回看时在画面角落显示一个小标记，提示当前不是直播。</string>
     <string name="back_to_live">回到直播</string>
 

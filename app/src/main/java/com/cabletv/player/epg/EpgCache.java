@@ -3,9 +3,9 @@ package com.cabletv.player.epg;
 import android.content.Context;
 import android.util.Log;
 
-import com.google.gson.Gson;
-import com.google.gson.JsonArray;
-import com.google.gson.JsonObject;
+import com.google.gson.stream.JsonReader;
+import com.google.gson.stream.JsonToken;
+import com.google.gson.stream.JsonWriter;
 
 import java.io.BufferedReader;
 import java.io.BufferedWriter;
@@ -26,6 +26,9 @@ import java.util.Map;
 
 /**
  * On-disk EPG cache. All methods do blocking file IO and must be called off the main thread.
+ *
+ * <p>Uses Gson's streaming {@link JsonWriter} / {@link JsonReader} instead of building an in-memory
+ * {@code JsonObject} DOM tree so multi-day guides do not spike heap memory on 512 MB TV devices.
  */
 public class EpgCache {
     private static final String TAG = "EpgCache";
@@ -44,7 +47,6 @@ public class EpgCache {
     private final File mCacheDir;
     private final File mCacheFile;
     private final File mMetaFile;
-    private final Gson mGson;
 
     /** Save timestamp, kept in memory so freshness checks never re-read the cache. */
     private volatile long mCachedTimestamp = 0;
@@ -56,8 +58,6 @@ public class EpgCache {
         }
         mCacheFile = new File(mCacheDir, CACHE_FILE);
         mMetaFile = new File(mCacheDir, META_FILE);
-        // Compact output: this file is only ever read back by the app and can reach several MB.
-        mGson = new Gson();
     }
 
     /** Loaded cache contents: programmes plus which days have guide data per channel. */
@@ -77,55 +77,75 @@ public class EpgCache {
             if (!mCacheDir.exists() && !mCacheDir.mkdirs()) {
                 throw new IOException("Cannot create EPG cache dir: " + mCacheDir);
             }
-            JsonObject root = new JsonObject();
-            root.addProperty("version", CACHE_VERSION);
-            root.addProperty("timestamp", timestamp);
 
-            // Only days inside the rolling window survive a write; tomorrow is kept because the
-            // feeds (51zmt's e.xml etc.) carry it alongside today.
-            long todayDay = localDayNumber(System.currentTimeMillis());
+            // Compute local midnight bounds once instead of allocating a Calendar per programme.
+            Calendar cal = Calendar.getInstance();
+            cal.setTimeInMillis(timestamp);
+            cal.set(Calendar.HOUR_OF_DAY, 0);
+            cal.set(Calendar.MINUTE, 0);
+            cal.set(Calendar.SECOND, 0);
+            cal.set(Calendar.MILLISECOND, 0);
+            long todayDay = cal.get(Calendar.YEAR) * 372L + cal.get(Calendar.DAY_OF_YEAR);
             long minDay = todayDay - (RETENTION_DAYS - 1);
             long maxDay = todayDay + FUTURE_DAYS;
 
-            JsonObject channelsObj = new JsonObject();
-            for (Map.Entry<String, List<EpgManager.Program>> entry : programsByChannel.entrySet()) {
-                JsonArray programsArray = new JsonArray();
-                for (EpgManager.Program prog : entry.getValue()) {
-                    long day = localDayNumber(prog.startTime);
-                    if (day < minDay || day > maxDay) {
-                        continue; // stale day: drop rather than let the window grow forever
-                    }
-                    JsonObject progObj = new JsonObject();
-                    progObj.addProperty("title", prog.title);
-                    progObj.addProperty("startTime", prog.startTime);
-                    progObj.addProperty("endTime", prog.endTime);
-                    programsArray.add(progObj);
-                }
-                if (programsArray.size() > 0) {
-                    channelsObj.add(entry.getKey(), programsArray);
-                }
-            }
-            root.add("channels", channelsObj);
+            cal.add(Calendar.DAY_OF_YEAR, -(RETENTION_DAYS - 1));
+            long minStartMs = cal.getTimeInMillis();
+            cal.add(Calendar.DAY_OF_YEAR, RETENTION_DAYS + FUTURE_DAYS);
+            long maxEndMs = cal.getTimeInMillis();
 
-            JsonObject daysObj = new JsonObject();
-            for (Map.Entry<String, Map<String, Long>> dayEntry : fetchedDays.entrySet()) {
-                long day = dayKeyToDayNumber(dayEntry.getKey());
-                if (day < minDay || day > maxDay) {
-                    continue;
-                }
-                JsonObject channelsOfDay = new JsonObject();
-                for (Map.Entry<String, Long> channelEntry : dayEntry.getValue().entrySet()) {
-                    channelsOfDay.addProperty(channelEntry.getKey(), channelEntry.getValue());
-                }
-                daysObj.add(dayEntry.getKey(), channelsOfDay);
-            }
-            root.add("days", daysObj);
-
-            // Write to a temp file first so a crash or a kill never leaves a truncated cache.
-            Writer writer = new BufferedWriter(
+            // Stream JSON directly to a temp file so a crash never leaves a truncated cache
+            // and heap usage stays flat regardless of guide size.
+            Writer rawWriter = new BufferedWriter(
                     new OutputStreamWriter(new FileOutputStream(tmp), "UTF-8"), 32 * 1024);
+            JsonWriter writer = new JsonWriter(rawWriter);
             try {
-                mGson.toJson(root, writer);
+                writer.beginObject();
+                writer.name("version").value(CACHE_VERSION);
+                writer.name("timestamp").value(timestamp);
+
+                writer.name("channels").beginObject();
+                for (Map.Entry<String, List<EpgManager.Program>> entry : programsByChannel.entrySet()) {
+                    List<EpgManager.Program> list = entry.getValue();
+                    if (list == null || list.isEmpty()) {
+                        continue;
+                    }
+                    boolean openedChannel = false;
+                    for (EpgManager.Program prog : list) {
+                        if (prog.startTime < minStartMs || prog.startTime >= maxEndMs) {
+                            continue; // stale day: drop rather than let the window grow forever
+                        }
+                        if (!openedChannel) {
+                            writer.name(entry.getKey()).beginArray();
+                            openedChannel = true;
+                        }
+                        writer.beginObject();
+                        writer.name("title").value(prog.title);
+                        writer.name("startTime").value(prog.startTime);
+                        writer.name("endTime").value(prog.endTime);
+                        writer.endObject();
+                    }
+                    if (openedChannel) {
+                        writer.endArray();
+                    }
+                }
+                writer.endObject();
+
+                writer.name("days").beginObject();
+                for (Map.Entry<String, Map<String, Long>> dayEntry : fetchedDays.entrySet()) {
+                    long day = dayKeyToDayNumber(dayEntry.getKey());
+                    if (day < minDay || day > maxDay) {
+                        continue;
+                    }
+                    writer.name(dayEntry.getKey()).beginObject();
+                    for (Map.Entry<String, Long> channelEntry : dayEntry.getValue().entrySet()) {
+                        writer.name(channelEntry.getKey()).value(channelEntry.getValue());
+                    }
+                    writer.endObject();
+                }
+                writer.endObject();
+
+                writer.endObject();
                 writer.flush();
             } finally {
                 closeQuietly(writer);
@@ -153,55 +173,45 @@ public class EpgCache {
             return null;
         }
 
-        Reader reader = null;
+        JsonReader reader = null;
         try {
-            reader = openReader(mCacheFile);
-            JsonObject root = mGson.fromJson(reader, JsonObject.class);
-            if (root == null) {
+            reader = new JsonReader(openReader(mCacheFile));
+            if (reader.peek() != JsonToken.BEGIN_OBJECT) {
                 Log.d(TAG, "Failed to parse EPG cache");
                 return null;
             }
+            int version = -1;
+            long timestamp = 0L;
+            CacheData data = new CacheData();
 
-            int version = root.getAsJsonPrimitive("version").getAsInt();
+            reader.beginObject();
+            while (reader.hasNext()) {
+                String name = reader.nextName();
+                if ("version".equals(name)) {
+                    version = reader.nextInt();
+                    if (version != CACHE_VERSION) {
+                        Log.d(TAG, "EPG cache version mismatch, ignoring");
+                        return null;
+                    }
+                } else if ("timestamp".equals(name)) {
+                    timestamp = reader.nextLong();
+                } else if ("channels".equals(name)) {
+                    readChannels(reader, data);
+                } else if ("days".equals(name)) {
+                    readDays(reader, data);
+                } else {
+                    reader.skipValue();
+                }
+            }
+            reader.endObject();
+
             if (version != CACHE_VERSION) {
-                Log.d(TAG, "EPG cache version mismatch, ignoring");
+                Log.d(TAG, "EPG cache version missing or mismatch, ignoring");
                 return null;
             }
-            if (root.has("timestamp")) {
-                mCachedTimestamp = root.getAsJsonPrimitive("timestamp").getAsLong();
+            if (timestamp > 0) {
+                mCachedTimestamp = timestamp;
             }
-
-            CacheData data = new CacheData();
-            JsonObject channelsObj = root.has("channels") ? root.getAsJsonObject("channels") : null;
-            if (channelsObj != null) {
-                for (String channelId : channelsObj.keySet()) {
-                    JsonArray programsArray = channelsObj.getAsJsonArray(channelId);
-                    List<EpgManager.Program> programs = new ArrayList<>();
-                    for (int i = 0; i < programsArray.size(); i++) {
-                        JsonObject progObj = programsArray.get(i).getAsJsonObject();
-                        String title = progObj.getAsJsonPrimitive("title").getAsString();
-                        long startTime = progObj.getAsJsonPrimitive("startTime").getAsLong();
-                        long endTime = progObj.getAsJsonPrimitive("endTime").getAsLong();
-                        programs.add(new EpgManager.Program(title, startTime, endTime));
-                    }
-                    if (programs.size() > 0) {
-                        data.programsByChannel.put(channelId, programs);
-                    }
-                }
-            }
-            JsonObject daysObj = root.has("days") ? root.getAsJsonObject("days") : null;
-            if (daysObj != null) {
-                for (String dayKey : daysObj.keySet()) {
-                    JsonObject channelsOfDay = daysObj.getAsJsonObject(dayKey);
-                    Map<String, Long> channelTimes = new HashMap<>();
-                    for (String channelId : channelsOfDay.keySet()) {
-                        channelTimes.put(channelId,
-                                channelsOfDay.getAsJsonPrimitive(channelId).getAsLong());
-                    }
-                    data.fetchedDays.put(dayKey, channelTimes);
-                }
-            }
-
             Log.d(TAG, "✓ EPG cache loaded from " + mCacheFile.getAbsolutePath()
                     + " (" + data.programsByChannel.size() + " channels, "
                     + data.fetchedDays.size() + " days)");
@@ -212,6 +222,81 @@ public class EpgCache {
         } finally {
             closeQuietly(reader);
         }
+    }
+
+    private static void readChannels(JsonReader reader, CacheData data) throws IOException {
+        if (reader.peek() != JsonToken.BEGIN_OBJECT) {
+            reader.skipValue();
+            return;
+        }
+        reader.beginObject();
+        while (reader.hasNext()) {
+            String channelId = reader.nextName();
+            if (reader.peek() != JsonToken.BEGIN_ARRAY) {
+                reader.skipValue();
+                continue;
+            }
+            List<EpgManager.Program> programs = new ArrayList<>();
+            reader.beginArray();
+            while (reader.hasNext()) {
+                if (reader.peek() != JsonToken.BEGIN_OBJECT) {
+                    reader.skipValue();
+                    continue;
+                }
+                String title = "";
+                long startTime = 0L;
+                long endTime = 0L;
+                reader.beginObject();
+                while (reader.hasNext()) {
+                    String field = reader.nextName();
+                    if ("title".equals(field)) {
+                        if (reader.peek() == JsonToken.NULL) {
+                            reader.nextNull();
+                            title = "";
+                        } else {
+                            title = reader.nextString();
+                        }
+                    } else if ("startTime".equals(field)) {
+                        startTime = reader.nextLong();
+                    } else if ("endTime".equals(field)) {
+                        endTime = reader.nextLong();
+                    } else {
+                        reader.skipValue();
+                    }
+                }
+                reader.endObject();
+                programs.add(new EpgManager.Program(title, startTime, endTime));
+            }
+            reader.endArray();
+            if (!programs.isEmpty()) {
+                data.programsByChannel.put(channelId, programs);
+            }
+        }
+        reader.endObject();
+    }
+
+    private static void readDays(JsonReader reader, CacheData data) throws IOException {
+        if (reader.peek() != JsonToken.BEGIN_OBJECT) {
+            reader.skipValue();
+            return;
+        }
+        reader.beginObject();
+        while (reader.hasNext()) {
+            String dayKey = reader.nextName();
+            if (reader.peek() != JsonToken.BEGIN_OBJECT) {
+                reader.skipValue();
+                continue;
+            }
+            Map<String, Long> channelTimes = new HashMap<>();
+            reader.beginObject();
+            while (reader.hasNext()) {
+                String channelId = reader.nextName();
+                channelTimes.put(channelId, reader.nextLong());
+            }
+            reader.endObject();
+            data.fetchedDays.put(dayKey, channelTimes);
+        }
+        reader.endObject();
     }
 
     public void clearCache() {
@@ -264,14 +349,14 @@ public class EpgCache {
     }
 
     private void writeMeta(long timestamp) {
-        Writer writer = null;
+        JsonWriter writer = null;
         try {
-            JsonObject meta = new JsonObject();
-            meta.addProperty("version", CACHE_VERSION);
-            meta.addProperty("timestamp", timestamp);
-            writer = new BufferedWriter(
-                    new OutputStreamWriter(new FileOutputStream(mMetaFile), "UTF-8"));
-            mGson.toJson(meta, writer);
+            writer = new JsonWriter(new BufferedWriter(
+                    new OutputStreamWriter(new FileOutputStream(mMetaFile), "UTF-8")));
+            writer.beginObject();
+            writer.name("version").value(CACHE_VERSION);
+            writer.name("timestamp").value(timestamp);
+            writer.endObject();
             writer.flush();
         } catch (Exception e) {
             Log.w(TAG, "Cannot write EPG cache metadata: " + e.getMessage());
@@ -284,15 +369,24 @@ public class EpgCache {
         if (!mMetaFile.exists()) {
             return 0;
         }
-        Reader reader = null;
+        JsonReader reader = null;
         try {
-            reader = openReader(mMetaFile);
-            JsonObject meta = mGson.fromJson(reader, JsonObject.class);
-            if (meta != null && meta.has("timestamp")
-                    && meta.has("version")
-                    && meta.getAsJsonPrimitive("version").getAsInt() == CACHE_VERSION) {
-                return meta.getAsJsonPrimitive("timestamp").getAsLong();
+            reader = new JsonReader(openReader(mMetaFile));
+            int version = -1;
+            long timestamp = 0L;
+            reader.beginObject();
+            while (reader.hasNext()) {
+                String name = reader.nextName();
+                if ("version".equals(name)) {
+                    version = reader.nextInt();
+                } else if ("timestamp".equals(name)) {
+                    timestamp = reader.nextLong();
+                } else {
+                    reader.skipValue();
+                }
             }
+            reader.endObject();
+            return version == CACHE_VERSION ? timestamp : 0;
         } catch (Exception e) {
             Log.w(TAG, "Cannot read EPG cache metadata: " + e.getMessage());
         } finally {

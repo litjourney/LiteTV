@@ -3,8 +3,6 @@ package com.cabletv.player.ui;
 import android.content.Context;
 import android.view.Gravity;
 import android.view.View;
-import android.view.animation.Animation;
-import android.view.animation.DecelerateInterpolator;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -24,8 +22,6 @@ import com.cabletv.player.epg.EpgManager;
 import com.cabletv.player.model.Channel;
 import android.util.Log;
 import com.bumptech.glide.Glide;
-import xyz.doikki.videoplayer.controller.ControlWrapper;
-import xyz.doikki.videoplayer.controller.IControlComponent;
 
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
@@ -37,7 +33,7 @@ import java.util.Locale;
  * channel's programmes on the right. Rows are never focusable — the highlight is moved by
  * MainActivity's key handling, so the three columns cannot disagree about where the cursor is.
  */
-public class ChannelListComponent extends FrameLayout implements IControlComponent {
+public class ChannelListComponent extends FrameLayout {
     private final ChannelNavigator mNavigator;
     private final GroupListAdapter mGroupAdapter;
     private final ChannelListAdapter mAdapter;
@@ -67,7 +63,10 @@ public class ChannelListComponent extends FrameLayout implements IControlCompone
      */
     /** One scroller for the whole list: only the highlighted row's label moves. */
     private final RowLabelScroller mLabelScroller = new RowLabelScroller();
-    private ProgramListAdapter mProgramAdapterRef;
+    private final ProgramListAdapter mProgramAdapterRef;
+    /** Reused on the main thread when painting day tabs instead of allocating per scroll step. */
+    private final SimpleDateFormat mDayLabelFormat = new SimpleDateFormat("MM-dd", Locale.getDefault());
+    private final java.util.Calendar mDayLabelCalendar = java.util.Calendar.getInstance();
 
     private int mDayOffset = 0;
     /**
@@ -111,6 +110,9 @@ public class ChannelListComponent extends FrameLayout implements IControlCompone
         mGroupRecyclerView.setAdapter(mGroupAdapter);
         mAdapter = new ChannelListAdapter(context, navigator, mLabelScroller);
         mRecyclerView.setAdapter(mAdapter);
+        mProgramAdapterRef = new ProgramListAdapter(context, java.util.Collections.emptyList(), mLabelScroller);
+        mProgramAdapterRef.setRowClickListener(this::onProgramRowTap);
+        mProgramRecyclerView.setAdapter(mProgramAdapterRef);
         // Touch: tapping a row acts like the D-pad cursor + OK on that row.
         mGroupAdapter.setRowClickListener(this::onGroupRowTap);
         mAdapter.setRowClickListener(this::onChannelRowTap);
@@ -479,38 +481,41 @@ public class ChannelListComponent extends FrameLayout implements IControlCompone
             return;
         }
 
-        // Days with data for this channel, relative to today, within the rolling 7-day window.
-        long todayDay = EpgCache.localDayNumber(System.currentTimeMillis());
-        java.util.TreeSet<Integer> available = new java.util.TreeSet<>();
-        for (EpgManager.Program program : programs) {
-            int offset = (int) (EpgCache.localDayNumber(program.startTime) - todayDay);
-            if (offset >= -MAX_DAY_BACK && offset <= MAX_DAY_AHEAD) {
-                available.add(offset);
+        long now = System.currentTimeMillis();
+        // Compute local midnight boundaries once for [-MAX_DAY_BACK .. +MAX_DAY_AHEAD] so we probe
+        // available days and slice the selected day via binary search with zero per-program Calendar
+        // allocations.
+        long[] dayBounds = rollingDayBoundaries(now);
+        int dayCount = MAX_DAY_BACK + MAX_DAY_AHEAD + 1;
+        List<Integer> available = new ArrayList<>(dayCount);
+        for (int d = 0; d < dayCount; d++) {
+            int first = firstProgramAtOrAfter(programs, dayBounds[d]);
+            if (first < programs.size() && programs.get(first).startTime < dayBounds[d + 1]) {
+                available.add(d - MAX_DAY_BACK);
             }
         }
-        mAvailableDayOffsets = new ArrayList<>(available);
+        mAvailableDayOffsets = available;
         if (!mAvailableDayOffsets.contains(mDayOffset)) {
             mDayOffset = nearestAvailableDayOffset();
         }
-        List<EpgManager.Program> dayPrograms = filterProgramsForDay(programs, mDayOffset);
-        ProgramListAdapter programAdapter = new ProgramListAdapter(getContext(), dayPrograms, mLabelScroller);
-        programAdapter.setChannel(selectedChannel);
-        mProgramAdapterRef = programAdapter;
-        programAdapter.setRowClickListener(this::onProgramRowTap);
-        mProgramRecyclerView.setAdapter(programAdapter);
-        mProgramListContainer.setVisibility(VISIBLE);
-        mProgramListVisible = true;
+        List<EpgManager.Program> dayPrograms = sliceProgramsForDay(programs, dayBounds, mDayOffset);
 
         // Land on the programme the viewer is watching — the one airing now, or the one being
         // replayed — but only on the day that moment belongs to. Other days start at the top.
         int selectIndex = 0;
-        long focusTime = mProgramFocusTimeMs > 0 ? mProgramFocusTimeMs : System.currentTimeMillis();
-        if (mDayOffset == (int) (EpgCache.localDayNumber(focusTime) - todayDay)) {
+        long focusTime = mProgramFocusTimeMs > 0 ? mProgramFocusTimeMs : now;
+        int dayIdx = mDayOffset + MAX_DAY_BACK;
+        if (dayIdx >= 0 && dayIdx < dayCount
+                && focusTime >= dayBounds[dayIdx] && focusTime < dayBounds[dayIdx + 1]) {
             selectIndex = nearestProgramIndex(dayPrograms, focusTime);
         }
         mSelectedProgramIndex = selectIndex;
-        programAdapter.setSelectedIndex(selectIndex);
-        programAdapter.setFocused(mFocusPanel == FocusPanel.PROGRAMS);
+        // Reuse the single ProgramListAdapter in place so stepping through channels reuses existing
+        // ViewHolders instead of tearing down and re-inflating the entire programme column.
+        mProgramAdapterRef.updateData(selectedChannel, dayPrograms, selectIndex,
+                mFocusPanel == FocusPanel.PROGRAMS);
+        mProgramListContainer.setVisibility(VISIBLE);
+        mProgramListVisible = true;
         scrollToCentered(mProgramRecyclerView, selectIndex, PROGRAM_ROW_HEIGHT_DP);
         updateProgramTitle();
     }
@@ -555,14 +560,58 @@ public class ChannelListComponent extends FrameLayout implements IControlCompone
         return best;
     }
 
-    /** Programmes whose start falls on the given day (relative to today). */
-    private List<EpgManager.Program> filterProgramsForDay(List<EpgManager.Program> all, int offset) {
-        long targetDay = EpgCache.localDayNumber(System.currentTimeMillis()) + offset;
-        List<EpgManager.Program> dayPrograms = new ArrayList<>();
-        for (EpgManager.Program program : all) {
-            if (EpgCache.localDayNumber(program.startTime) == targetDay) {
-                dayPrograms.add(program);
+    /**
+     * Local midnight boundaries for offsets {@code [-MAX_DAY_BACK .. +MAX_DAY_AHEAD]}.
+     * Index {@code d = offset + MAX_DAY_BACK} spans {@code [bounds[d], bounds[d + 1])}.
+     */
+    private long[] rollingDayBoundaries(long nowMs) {
+        int dayCount = MAX_DAY_BACK + MAX_DAY_AHEAD + 1;
+        long[] bounds = new long[dayCount + 1];
+        mDayLabelCalendar.setTimeInMillis(nowMs);
+        mDayLabelCalendar.set(java.util.Calendar.HOUR_OF_DAY, 0);
+        mDayLabelCalendar.set(java.util.Calendar.MINUTE, 0);
+        mDayLabelCalendar.set(java.util.Calendar.SECOND, 0);
+        mDayLabelCalendar.set(java.util.Calendar.MILLISECOND, 0);
+        mDayLabelCalendar.add(java.util.Calendar.DAY_OF_YEAR, -MAX_DAY_BACK);
+        for (int i = 0; i <= dayCount; i++) {
+            bounds[i] = mDayLabelCalendar.getTimeInMillis();
+            mDayLabelCalendar.add(java.util.Calendar.DAY_OF_YEAR, 1);
+        }
+        return bounds;
+    }
+
+    /** Binary search for the first programme whose startTime is {@code >= targetMs}. */
+    private static int firstProgramAtOrAfter(List<EpgManager.Program> sorted, long targetMs) {
+        int low = 0;
+        int high = sorted.size();
+        while (low < high) {
+            int mid = (low + high) >>> 1;
+            if (sorted.get(mid).startTime < targetMs) {
+                low = mid + 1;
+            } else {
+                high = mid;
             }
+        }
+        return low;
+    }
+
+    /** Programmes whose start falls on the given day (relative to today), via binary search. */
+    private List<EpgManager.Program> sliceProgramsForDay(List<EpgManager.Program> sorted,
+                                                         long[] dayBounds, int offset) {
+        int d = offset + MAX_DAY_BACK;
+        if (d < 0 || d + 1 >= dayBounds.length) {
+            return java.util.Collections.emptyList();
+        }
+        long startMs = dayBounds[d];
+        long endMs = dayBounds[d + 1];
+        int first = firstProgramAtOrAfter(sorted, startMs);
+        List<EpgManager.Program> dayPrograms = new ArrayList<>();
+        for (int i = first; i < sorted.size(); i++) {
+            EpgManager.Program program = sorted.get(i);
+            if (program.startTime >= endMs) {
+                break;
+            }
+            dayPrograms.add(program);
         }
         return dayPrograms;
     }
@@ -647,10 +696,9 @@ public class ChannelListComponent extends FrameLayout implements IControlCompone
     }
 
     private String formatDayLabel(int offset) {
-        java.util.Calendar cal = java.util.Calendar.getInstance();
-        cal.add(java.util.Calendar.DAY_OF_YEAR, offset);
-        SimpleDateFormat sdf = new SimpleDateFormat("MM-dd", Locale.getDefault());
-        String dateStr = sdf.format(cal.getTime());
+        mDayLabelCalendar.setTimeInMillis(System.currentTimeMillis());
+        mDayLabelCalendar.add(java.util.Calendar.DAY_OF_YEAR, offset);
+        String dateStr = mDayLabelFormat.format(mDayLabelCalendar.getTime());
         if (offset == 0) {
             return getContext().getString(R.string.day_today) + " " + dateStr;
         } else if (offset == -1) {
@@ -837,66 +885,12 @@ public class ChannelListComponent extends FrameLayout implements IControlCompone
     }
 
     @Override
-    public void attach(@NonNull ControlWrapper controlWrapper) {
-        // Nothing to attach: this component is driven by MainActivity, not by the player
-    }
-
-    @Nullable
-    @Override
-    public View getView() {
-        return this;
-    }
-
-    @Override
     protected void onVisibilityChanged(android.view.View changedView, int visibility) {
         super.onVisibilityChanged(changedView, visibility);
         if (visibility != VISIBLE) {
             // Nothing is being read while the list is away; a running ticker would just redraw.
             mLabelScroller.stop();
         }
-    }
-
-    @Override
-    public void onVisibilityChanged(boolean isVisible, Animation anim) {
-        mIsVisible = isVisible;
-        if (isVisible) {
-            setVisibility(VISIBLE);
-            animate()
-                    .translationX(0)
-                    .setDuration(200)
-                    .setInterpolator(new DecelerateInterpolator())
-                    .start();
-            // Refresh adapter when menu becomes visible to show all EPG data
-            if (mAdapter != null) {
-                mAdapter.notifyDataSetChanged();
-            }
-        } else {
-            animate()
-                    .translationX(-getWidth())
-                    .setDuration(200)
-                    .setInterpolator(new DecelerateInterpolator())
-                    .withEndAction(() -> setVisibility(GONE))
-                    .start();
-        }
-        if (anim != null) {
-            startAnimation(anim);
-        }
-    }
-
-    @Override
-    public void onPlayStateChanged(int playState) {
-    }
-
-    @Override
-    public void onPlayerStateChanged(int playerState) {
-    }
-
-    @Override
-    public void setProgress(int duration, int position) {
-    }
-
-    @Override
-    public void onLockStateChanged(boolean isLocked) {
     }
 
     /**

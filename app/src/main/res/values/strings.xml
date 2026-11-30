@@ -114,6 +114,7 @@
     <string name="live_indicator">● LIVE</string>
     <string name="display_section">Display</string>
     <string name="catchup_badge">Replay badge</string>
+    <string name="catchup_badge_label">Replay ↺</string>
     <string name="catchup_badge_hint">Shows a small replay mark in the corner while you are watching a replay.</string>
     <string name="back_to_live">Live</string>
 

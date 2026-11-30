@@ -22,8 +22,6 @@ import com.cabletv.player.epg.EpgManager;
 import com.cabletv.player.model.Channel;
 import android.util.Log;
 import com.bumptech.glide.Glide;
-import xyz.doikki.videoplayer.controller.ControlWrapper;
-import xyz.doikki.videoplayer.controller.IControlComponent;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.List;
@@ -42,6 +40,9 @@ public class ProgramListAdapter extends RecyclerView.Adapter<ProgramListAdapter.
     private int mSelectedIndex = -1;
     private boolean mFocused = false;
     private RowClickCallback mRowClickCallback;
+    /** Reused on the main thread during bind instead of allocating SimpleDateFormat per row. */
+    private final SimpleDateFormat mTimeFormat = new SimpleDateFormat("HH:mm", Locale.getDefault());
+    private final java.util.Date mDateBuffer = new java.util.Date();
 
     private final RowLabelScroller mScroller;
 
@@ -50,6 +51,19 @@ public class ProgramListAdapter extends RecyclerView.Adapter<ProgramListAdapter.
         mScroller = scroller;
         mContext = context;
         mPrograms = new ArrayList<>(programs);
+    }
+
+    /** Replaces the displayed channel and day schedule in place so ViewHolders are reused. */
+    public void updateData(Channel channel, List<EpgManager.Program> programs,
+                           int selectedIndex, boolean focused) {
+        mChannel = channel;
+        mPrograms.clear();
+        if (programs != null) {
+            mPrograms.addAll(programs);
+        }
+        mSelectedIndex = selectedIndex;
+        mFocused = focused;
+        notifyDataSetChanged();
     }
 
     public void setChannel(Channel channel) {
@@ -76,14 +90,19 @@ public class ProgramListAdapter extends RecyclerView.Adapter<ProgramListAdapter.
     public void setFocused(boolean focused) {
         if (mFocused != focused) {
             mFocused = focused;
-            notifyDataSetChanged();
+            if (mSelectedIndex >= 0 && mSelectedIndex < mPrograms.size()) {
+                notifyItemChanged(mSelectedIndex);
+            }
         }
     }
 
-    /** Re-runs the bind pass on the next frame, so the subtitle marquee starts once the rows
-     *  know how wide they are. */
+    /** Re-runs the bind pass on the highlighted row next frame once it knows its measured width. */
     void rebindAfterLayout(android.view.ViewGroup list) {
-        list.post(() -> notifyDataSetChanged());
+        list.post(() -> {
+            if (mSelectedIndex >= 0 && mSelectedIndex < mPrograms.size()) {
+                notifyItemChanged(mSelectedIndex);
+            }
+        });
     }
 
     @NonNull
@@ -104,7 +123,8 @@ public class ProgramListAdapter extends RecyclerView.Adapter<ProgramListAdapter.
     @Override
     public void onBindViewHolder(@NonNull ProgramViewHolder holder, int position) {
         EpgManager.Program program = mPrograms.get(position);
-        holder.setProgram(program, position == mSelectedIndex, mFocused, mChannel);
+        holder.setProgram(program, position == mSelectedIndex, mFocused, mChannel,
+                mTimeFormat, mDateBuffer);
         holder.itemView.setOnClickListener(v -> {
             if (mRowClickCallback != null) {
                 mRowClickCallback.onRowClick(position);
@@ -170,7 +190,7 @@ public class ProgramListAdapter extends RecyclerView.Adapter<ProgramListAdapter.
             container.addView(liveBadgeView);
 
             catchupBadgeView = new TextView(context);
-            catchupBadgeView.setText("回看 ↺");
+            catchupBadgeView.setText(R.string.catchup_badge_label);
             catchupBadgeView.setTextColor(0xFFFF7A00);
             catchupBadgeView.setTextSize(10);
             catchupBadgeView.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
@@ -190,18 +210,22 @@ public class ProgramListAdapter extends RecyclerView.Adapter<ProgramListAdapter.
         }
 
         void setProgram(EpgManager.Program program, boolean isSelected, boolean focused) {
-            setProgram(program, isSelected, focused, null);
+            setProgram(program, isSelected, focused, null,
+                    new SimpleDateFormat("HH:mm", Locale.getDefault()), new java.util.Date());
         }
 
-        void setProgram(EpgManager.Program program, boolean isSelected, boolean focused, @Nullable Channel channel) {
+        void setProgram(EpgManager.Program program, boolean isSelected, boolean focused,
+                        @Nullable Channel channel, SimpleDateFormat timeFormat,
+                        java.util.Date dateBuffer) {
             titleView.setText(program.title);
 
-            // Format time display
+            // Format time display using shared formatter/date buffer to avoid per-row allocations.
             if (program.startTime > 0 && program.endTime > 0) {
-                SimpleDateFormat sdf = new SimpleDateFormat("HH:mm", Locale.getDefault());
-                String timeStr = sdf.format(new java.util.Date(program.startTime)) + "-" +
-                               sdf.format(new java.util.Date(program.endTime));
-                timeView.setText(timeStr);
+                dateBuffer.setTime(program.startTime);
+                String startStr = timeFormat.format(dateBuffer);
+                dateBuffer.setTime(program.endTime);
+                String endStr = timeFormat.format(dateBuffer);
+                timeView.setText(startStr + "-" + endStr);
             } else {
                 timeView.setText("");
             }
@@ -226,35 +250,36 @@ public class ProgramListAdapter extends RecyclerView.Adapter<ProgramListAdapter.
             }
 
             // Apply cursor highlight if selected
+            float targetScale;
             if (isSelected && focused) {
                 container.setBackgroundResource(R.drawable.channel_item_selected_bg);
                 titleView.setTextColor(0xFFFFFFFF);
-                container.animate()
-                        .scaleX(1.03f)
-                        .scaleY(1.03f)
-                        .setDuration(150)
-                        .start();
+                targetScale = 1.03f;
             } else if (isSelected && !focused) {
                 // Selected but focus not on program list
                 container.setBackgroundResource(R.drawable.channel_item_selected_dim_bg);
                 titleView.setTextColor(0xFF66E5FF);
-                container.animate()
-                        .scaleX(1.0f)
-                        .scaleY(1.0f)
-                        .setDuration(150)
-                        .start();
+                targetScale = 1.0f;
             } else {
                 container.setBackgroundColor(0x00000000);
                 titleView.setTextColor(0xFFE2E8F0);
-                container.animate()
-                        .scaleX(1.0f)
-                        .scaleY(1.0f)
-                        .setDuration(150)
-                        .start();
+                targetScale = 1.0f;
             }
+            animateScaleIfNeeded(container, targetScale);
 
             // The time is coloured on every bind, not only when the programme is current
             timeView.setTextColor(isCurrentProgram ? TIME_CURRENT : TIME_NORMAL);
+        }
+
+        private static void animateScaleIfNeeded(View view, float targetScale) {
+            if (Math.abs(view.getScaleX() - targetScale) > 0.001f
+                    || Math.abs(view.getScaleY() - targetScale) > 0.001f) {
+                view.animate()
+                        .scaleX(targetScale)
+                        .scaleY(targetScale)
+                        .setDuration(150)
+                        .start();
+            }
         }
 
         /** Colour of a time stamp: the programme on air is picked out; the rest stay quiet. */

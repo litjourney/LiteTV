@@ -117,6 +117,25 @@ public class EpgCacheDayTest {
     }
 
     @Test
+    public void streamingReader_handlesUnknownFieldsOutOfOrderKeysAndNullTitle() throws Exception {
+        File dir = new File(mContext.getCacheDir(), "epg_cache");
+        assertTrue(dir.mkdirs() || dir.exists());
+        File file = new File(dir, "epg_programs.json");
+        long t = noon(0);
+        String json = "{\"extra\":true,\"channels\":{\"cctv1\":[{\"title\":null,\"startTime\":" + t
+                + ",\"endTime\":" + (t + 3600_000L) + ",\"ignored\":\"x\"}]},\"days\":{},\"timestamp\":"
+                + t + ",\"version\":4}";
+        try (Writer writer = new OutputStreamWriter(new FileOutputStream(file), StandardCharsets.UTF_8)) {
+            writer.write(json);
+        }
+
+        EpgCache.CacheData loaded = mCache.loadPrograms();
+        assertNotNull(loaded);
+        assertEquals(1, loaded.programsByChannel.get("cctv1").size());
+        assertEquals("", loaded.programsByChannel.get("cctv1").get(0).title);
+    }
+
+    @Test
     public void dayKeyMatchesLocalCalendarDate() {
         String key = EpgCache.dayKey(noon(0));
         assertEquals("yyyyMMdd", 8, key.length());
