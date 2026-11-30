@@ -361,16 +361,18 @@ public class VideoView<P extends AbstractPlayer> extends FrameLayout
                 } else {
                     holder.addCallback(new SurfaceHolder.Callback() {
                         @Override
-                        public void surfaceCreated(SurfaceHolder holder) {
-                            addDisplay();
+                        public void surfaceCreated(SurfaceHolder createdHolder) {
+                            // 移除回调，避免重复调用
+                            createdHolder.removeCallback(this);
+                            if (mMediaPlayer == null || !isInPlaybackState() || mMediaPlayer.isPlaying()) {
+                                return;
+                            }
                             if (mRenderView != null) {
                                 mRenderView.setScaleType(mCurrentScreenScaleType);
                                 mRenderView.setVideoSize(mVideoSize[0], mVideoSize[1]);
                             }
-                            mMediaPlayer.setDisplay(holder);
+                            mMediaPlayer.setDisplay(createdHolder);
                             resumePlay();
-                            // 移除回调，避免重复调用
-                            holder.removeCallback(this);
                         }
 
                         @Override
@@ -696,7 +698,10 @@ public class VideoView<P extends AbstractPlayer> extends FrameLayout
     public void switchUrl(String url, Map<String, String> headers) {
         if (mMediaPlayer != null && mCurrentPlayState != STATE_IDLE && mCurrentPlayState != STATE_ERROR) {
             // Player is in a reusable state, attempt seamless switch
+            setUrl(url, headers);
+            mCurrentPosition = 0;
             mMediaPlayer.switchDataSource(url, headers);
+            setPlayState(STATE_PREPARING);
         } else {
             // Player not initialized or in error state, fall back to full cycle.
             // start() only restarts from STATE_IDLE/STATE_START_ABORT, so a failed player has to

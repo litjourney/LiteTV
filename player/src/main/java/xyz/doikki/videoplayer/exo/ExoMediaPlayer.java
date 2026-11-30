@@ -62,6 +62,7 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
 
     protected String currentPlayPath;
     protected Map<String, String> currentHeaders;
+    private int mCurrentContentType = C.TYPE_OTHER;
     private boolean mRetriedAsHls;
     /**
      * Set once a source has been retried as a progressive stream.
@@ -235,6 +236,7 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
         Log.i("Tvbox-runtime","echo-setDataSource:"+path);
         currentPlayPath = path;
         currentHeaders = copyHeaders(headers);
+        mCurrentContentType = mMediaSourceHelper.inferContentType(path, currentHeaders);
         mRetriedAsHls = false;
         mRetriedAsProgressive = false;
         mMediaSource = mMediaSourceHelper.getMediaSource(path, copyHeaders(currentHeaders));
@@ -289,12 +291,15 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
         // Seamless switch: reuse the same ExoPlayer instance
         currentPlayPath = path;
         currentHeaders = copyHeaders(headers);
+        mCurrentContentType = mMediaSourceHelper.inferContentType(path, currentHeaders);
         mRetriedAsHls = false;
         mRetriedAsProgressive = false;
         mMediaSource = mMediaSourceHelper.getMediaSource(path, copyHeaders(currentHeaders));
         if (mMediaSource != null) {
+            mIsPreparing = true;
             mInternalPlayer.setMediaSource(mMediaSource);
             mInternalPlayer.prepare();
+            mInternalPlayer.setPlayWhenReady(true);
         }
     }
 
@@ -305,8 +310,9 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
             mInternalPlayer.clearMediaItems();
             mInternalPlayer.setVideoSurface(null);
             mIsPreparing = false;
+            mCurrentContentType = C.TYPE_OTHER;
             mRetriedAsHls = false;
-        mRetriedAsProgressive = false;
+            mRetriedAsProgressive = false;
         }
     }
 
@@ -464,12 +470,15 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
         if (mRetriedAsProgressive || mInternalPlayer == null || currentPlayPath == null) {
             return false;
         }
-        if (!isParsingError(error) || !isHlsPath(currentPlayPath)) {
+        if (!isParsingError(error) || mCurrentContentType != C.TYPE_HLS) {
             return false;
         }
         mRetriedAsProgressive = true;
+        // Already tried HLS on the initial attempt; never loop back to HLS if progressive fails.
+        mRetriedAsHls = true;
+        mCurrentContentType = C.TYPE_OTHER;
         Log.i("Tvbox-runtime", "echo-Exo retry as progressive: " + currentPlayPath);
-        mMediaSource = mMediaSourceHelper.getMediaSource(currentPlayPath,
+        mMediaSource = mMediaSourceHelper.getProgressiveMediaSource(currentPlayPath,
                 copyHeaders(currentHeaders));
         mIsPreparing = true;
         mInternalPlayer.setMediaSource(mMediaSource);
@@ -478,22 +487,16 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
         return true;
     }
 
-    private static boolean isHlsPath(String path) {
-        if (path == null) {
-            return false;
-        }
-        String lower = path.toLowerCase(java.util.Locale.US);
-        return lower.contains(".m3u8") || lower.contains("type=hls") || lower.contains("format=hls");
-    }
-
     private boolean retryAsHls(PlaybackException error) {
         if (mRetriedAsHls || mInternalPlayer == null || currentPlayPath == null) {
             return false;
         }
-        if (!isParsingError(error)) {
+        if (!isParsingError(error) || mCurrentContentType == C.TYPE_HLS) {
             return false;
         }
         mRetriedAsHls = true;
+        mRetriedAsProgressive = true;
+        mCurrentContentType = C.TYPE_HLS;
         Log.i("Tvbox-runtime", "echo-Exo retry as HLS: " + currentPlayPath);
         mMediaSource = mMediaSourceHelper.getHlsMediaSource(currentPlayPath, copyHeaders(currentHeaders));
         mIsPreparing = true;

@@ -22,6 +22,9 @@ import java.io.File;
 import java.util.HashMap;
 import java.util.Map;
 
+import javax.net.ssl.SSLSocketFactory;
+import javax.net.ssl.X509TrustManager;
+
 import okhttp3.OkHttpClient;
 
 public final class ExoMediaSourceHelper {
@@ -29,10 +32,29 @@ public final class ExoMediaSourceHelper {
 
     private static ExoMediaSourceHelper sInstance;
 
+    /** Supplies custom TLS socket factory + trust manager lazily so startup stays off main thread. */
+    public interface TlsConfigProvider {
+        TlsConfig provide();
+    }
+
+    public static final class TlsConfig {
+        public final SSLSocketFactory socketFactory;
+        public final X509TrustManager trustManager;
+
+        public TlsConfig(SSLSocketFactory socketFactory, X509TrustManager trustManager) {
+            this.socketFactory = socketFactory;
+            this.trustManager = trustManager;
+        }
+    }
+
     private final Context mAppContext;
-    private OkHttpDataSource.Factory mHttpDataSourceFactory;
     private Cache mCache;
     private OkHttpClient mClient;
+    private OkHttpClient mProgressiveClient;
+    private OkHttpClient mAdaptiveClient;
+    private SSLSocketFactory mSslSocketFactory;
+    private X509TrustManager mTrustManager;
+    private TlsConfigProvider mTlsConfigProvider;
 
     private ExoMediaSourceHelper(Context context) {
         mAppContext = context.getApplicationContext();
@@ -49,9 +71,28 @@ public final class ExoMediaSourceHelper {
         return sInstance;
     }
 
-    public void setOkClient(OkHttpClient client) {
+    public synchronized void setOkClient(OkHttpClient client) {
         mClient = client;
-        mHttpDataSourceFactory = null;
+        mProgressiveClient = null;
+        mAdaptiveClient = null;
+    }
+
+    /**
+     * Installs an extended TLS trust store for the default streaming clients (used on Android 5–7
+     * whose system CA list lacks modern roots such as Let's Encrypt ISRG Root X1).
+     */
+    public synchronized void setSslSocketFactory(SSLSocketFactory sslSocketFactory, X509TrustManager trustManager) {
+        mSslSocketFactory = sslSocketFactory;
+        mTrustManager = trustManager;
+        mProgressiveClient = null;
+        mAdaptiveClient = null;
+    }
+
+    /** Registers a lazy TLS provider invoked when streaming clients are first built. */
+    public synchronized void setTlsConfigProvider(TlsConfigProvider provider) {
+        mTlsConfigProvider = provider;
+        mProgressiveClient = null;
+        mAdaptiveClient = null;
     }
 
     public MediaSource getMediaSource(String uri) {
@@ -74,21 +115,22 @@ public final class ExoMediaSourceHelper {
         return getMediaSource(uri, headers, false, C.TYPE_HLS);
     }
 
+    /** Forces a progressive media source regardless of URL hints (e.g. .m3u8 redirecting to FLV/TS). */
+    public MediaSource getProgressiveMediaSource(String uri, Map<String, String> headers) {
+        return getMediaSource(uri, headers, false, C.TYPE_OTHER);
+    }
+
     private MediaSource getMediaSource(String uri, Map<String, String> headers, boolean isCache, int contentType) {
         Uri contentUri = Uri.parse(uri);
-        DataSource.Factory factory;
-        if (isCache) {
-            factory = getCacheDataSourceFactory();
-        } else {
-            factory = getDataSourceFactory();
-        }
-        applyHeaders(headers);
+        OkHttpDataSource.Factory httpFactory = createHttpDataSourceFactory(contentType, headers);
+        DataSource.Factory upstream = new androidx.media3.datasource.DefaultDataSource.Factory(mAppContext, httpFactory);
+        DataSource.Factory factory = isCache ? wrapWithCache(upstream) : upstream;
         switch (contentType) {
             case C.TYPE_DASH:
                 return new DashMediaSource.Factory(factory).createMediaSource(MediaItem.fromUri(contentUri));
             case C.TYPE_HLS:
                 return new HlsMediaSource.Factory(factory)
-                        .setLoadErrorHandlingPolicy(new HlsErrorHandlingPolicy())  // 设置自定义错误处理策略，跳过坏的切片
+                        .setLoadErrorHandlingPolicy(new HlsErrorHandlingPolicy())
                         .createMediaSource(MediaItem.fromUri(contentUri));
             default:
             case C.TYPE_OTHER:
@@ -96,12 +138,15 @@ public final class ExoMediaSourceHelper {
         }
     }
 
-    private int inferContentType(String fileName, Map<String, String> headers) {
+    public int inferContentType(String fileName, Map<String, String> headers) {
         int formatType = inferFormatContentType(headers);
         if (formatType != C.TYPE_OTHER) {
             return formatType;
         }
-        fileName = fileName.toLowerCase();
+        if (fileName == null) {
+            return C.TYPE_OTHER;
+        }
+        fileName = fileName.toLowerCase(java.util.Locale.US);
         if (fileName.contains(".mpd") || fileName.contains("type=mpd") || fileName.contains("type=dash") || fileName.contains("format=mpd") || fileName.contains("format=dash")) {
             return C.TYPE_DASH;
         } else if (isHlsUri(fileName)) {
@@ -142,13 +187,13 @@ public final class ExoMediaSourceHelper {
         return path.endsWith("/live.php") || path.contains("/live/");
     }
 
-    private DataSource.Factory getCacheDataSourceFactory() {
+    private DataSource.Factory wrapWithCache(DataSource.Factory upstream) {
         if (mCache == null) {
             mCache = newCache();
         }
         return new CacheDataSource.Factory()
                 .setCache(mCache)
-                .setUpstreamDataSourceFactory(getDataSourceFactory())
+                .setUpstreamDataSourceFactory(upstream)
                 .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR);
     }
 
@@ -167,50 +212,66 @@ public final class ExoMediaSourceHelper {
         }
         return externalCacheDir;
     }
+
     /**
-     * Returns a new DataSource factory.
-     *
-     * @return A new DataSource factory.
+     * Builds a per-source {@link OkHttpDataSource.Factory} backed by the shared client for this
+     * stream type, so per-channel headers never race across channel switches while connections
+     * remain shared appropriately.
      */
-    private DataSource.Factory getDataSourceFactory() {
-        return new androidx.media3.datasource.DefaultDataSource.Factory(mAppContext, getHttpDataSourceFactory());
+    private OkHttpDataSource.Factory createHttpDataSourceFactory(int contentType, Map<String, String> headers) {
+        OkHttpDataSource.Factory factory = new OkHttpDataSource.Factory(getClientFor(contentType));
+        applyHeaders(factory, headers);
+        return factory;
     }
 
     /**
-     * Returns a new HttpDataSource factory.
-     *
-     * @return A new HttpDataSource factory.
+     * Returns the streaming {@link OkHttpClient} for the given Media3 content type:
+     * <ul>
+     *   <li>Adaptive streams (HLS / DASH) fetch short manifests and segments every few seconds, so
+     *       they reuse a small keep-alive pool to avoid repeated TCP + TLS handshakes.</li>
+     *   <li>Progressive live streams (e.g. {@code rtp2httpd} multicast bridges) answer with
+     *       {@code Connection: close} and hold one long-lived socket; a zero-connection pool
+     *       prevents reusing stale sockets on Android 6.</li>
+     * </ul>
      */
-    private OkHttpDataSource.Factory getHttpDataSourceFactory() {
-        if (mHttpDataSourceFactory == null) {
-            OkHttpClient client = mClient != null ? mClient : defaultStreamingClient();
-            mHttpDataSourceFactory = new OkHttpDataSource.Factory(client);
+    public synchronized OkHttpClient getClientFor(int contentType) {
+        if (mClient != null) {
+            return mClient;
         }
-        return mHttpDataSourceFactory;
+        if (contentType == C.TYPE_HLS || contentType == C.TYPE_DASH) {
+            if (mAdaptiveClient == null) {
+                mAdaptiveClient = buildStreamingClient(4, 30);
+            }
+            return mAdaptiveClient;
+        }
+        if (mProgressiveClient == null) {
+            mProgressiveClient = buildStreamingClient(0, 5);
+        }
+        return mProgressiveClient;
     }
 
-    /**
-     * Client for live streams: no connection pooling, no transparent gzip.
-     *
-     * <p>A multicast-to-HTTP bridge (rtp2httpd 等) answers each stream request with
-     * {@code Connection: close} and closes the socket when the upstream ends. OkHttp keeps
-     * finished connections in its pool for five minutes; a later play attempt reused one of those
-     * dead sockets and surfaced as "unexpected end of stream" before any bytes were requested --
-     * seen on an Android 6 television against a working server, while other clients played fine.
-     * Zero reuse removes that class of failure, and a stream connection is not a resource worth
-     * pooling anyway: it lives as long as the channel is being watched.
-     */
-    private static OkHttpClient defaultStreamingClient() {
-        return new OkHttpClient.Builder()
+    private OkHttpClient buildStreamingClient(int maxIdleConnections, long keepAliveSeconds) {
+        if (mSslSocketFactory == null && mTlsConfigProvider != null) {
+            TlsConfig config = mTlsConfigProvider.provide();
+            if (config != null) {
+                mSslSocketFactory = config.socketFactory;
+                mTrustManager = config.trustManager;
+            }
+        }
+        OkHttpClient.Builder builder = new OkHttpClient.Builder()
                 // ConnectionPool requires a positive keep-alive; an explicit zero-duration pool
-                // throws IllegalArgumentException on OkHttp 3.12 (seen on the MiTV). Setting the
-                // pool to zero *connections* is the supported way to disable reuse.
-                .connectionPool(new okhttp3.ConnectionPool(0, 5, java.util.concurrent.TimeUnit.SECONDS))
-                .retryOnConnectionFailure(true)
-                .build();
+                // throws IllegalArgumentException on OkHttp 3.12 (seen on the MiTV). Setting
+                // maxIdleConnections to 0 is the supported way to disable reuse for progressive streams.
+                .connectionPool(new okhttp3.ConnectionPool(
+                        maxIdleConnections, keepAliveSeconds, java.util.concurrent.TimeUnit.SECONDS))
+                .retryOnConnectionFailure(true);
+        if (mSslSocketFactory != null && mTrustManager != null) {
+            builder.sslSocketFactory(mSslSocketFactory, mTrustManager);
+        }
+        return builder.build();
     }
 
-    private void applyHeaders(Map<String, String> headers) {
+    private static void applyHeaders(OkHttpDataSource.Factory httpFactory, Map<String, String> headers) {
         Map<String, String> requestHeaders = new HashMap<>();
         String userAgent = null;
         if (headers != null && headers.size() > 0) {
@@ -230,8 +291,8 @@ public final class ExoMediaSourceHelper {
                 }
             }
         }
-        mHttpDataSourceFactory.setUserAgent(userAgent);
-        mHttpDataSourceFactory.setDefaultRequestProperties(requestHeaders);
+        httpFactory.setUserAgent(userAgent);
+        httpFactory.setDefaultRequestProperties(requestHeaders);
     }
 
     public void setCache(Cache cache) {
