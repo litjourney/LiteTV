@@ -22,7 +22,7 @@ public class UpdateCheckerTest {
     private static String manifestJson(int versionCode, String abi) {
         return "{\"versionCode\":" + versionCode + ",\"versionName\":\"" + versionCode + ".0.0\","
                 + "\"changelog\":[\"note\"],"
-                + "\"variants\":{\"" + abi + "\":{\"url\":\"https://github.com/vibe4free/LiteTV/"
+                + "\"variants\":{\"" + abi + "\":{\"url\":\"https://github.com/litjourney/LiteTV/"
                 + "releases/download/v" + versionCode + "/LiteTV.apk\","
                 + "\"sha256\":\"" + SHA + "\",\"size\":1234}}}";
     }
@@ -76,7 +76,7 @@ public class UpdateCheckerTest {
         RecordingFetcher fetcher = new RecordingFetcher(manifestJson(6, "arm64-v8a"));
         new UpdateChecker(fetcher).check(6, ARM64_DEVICE);
         assertEquals("the fixed asset name is what makes releases/latest/download/ work",
-                "https://github.com/vibe4free/LiteTV/releases/latest/download/update.json",
+                "https://github.com/litjourney/LiteTV/releases/latest/download/update.json",
                 fetcher.requestedUrl);
     }
 

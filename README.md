@@ -1,12 +1,12 @@
 # 📺 LiteTV — 通用 IPTV 直播播放器
 
-[![GitHub Release](https://img.shields.io/github/v/release/vibe4free/LiteTV?label=Latest%20Release)](https://github.com/vibe4free/LiteTV/releases)
+[![GitHub Release](https://img.shields.io/github/v/release/litjourney/LiteTV?label=Latest%20Release)](https://github.com/litjourney/LiteTV/releases)
 ![Platform](https://img.shields.io/badge/Platform-Android%20TV%205.1%2B%20(API%2021%2B)-4CAF50)
 ![Player](https://img.shields.io/badge/Player-Media3%201.4.1-orange)
-![APK](https://img.shields.io/badge/APK-~3.3%20MB%2FABI-lightgrey)
+![APK](https://img.shields.io/badge/APK-~2.1%20MB%2FABI-lightgrey)
 ![minSdk](https://img.shields.io/badge/minSdk-21-blue)
 
-> GitHub 仓库：[github.com/vibe4free/LiteTV](https://github.com/vibe4free/LiteTV)
+> GitHub 仓库：[github.com/litjourney/LiteTV](https://github.com/litjourney/LiteTV)（Fork 自 [vibe4free/LiteTV](https://github.com/vibe4free/LiteTV)）
 
 一款为 Android TV 遥控器深度优化、并支持手机触屏的**通用 IPTV 直播播放器（空壳应用）**。自身不含任何直播源，配置你的 M3U 直播源地址后即可使用；支持 **EPG 电子节目单**、**回看（时移）**、**频道分组与收藏**、**本地 M3U 文件导入**、**内置 Web 远程配置服务器**。
 
@@ -145,7 +145,7 @@
 
 ### GitHub Release 下载
 
-从 **[GitHub Releases](https://github.com/vibe4free/LiteTV/releases) 页面下载最新版 APK**（`LiteTV-vX.Y.Z.apk`），拷贝到设备后直接安装。
+从 **[GitHub Releases](https://github.com/litjourney/LiteTV/releases) 页面下载最新版 APK**（`LiteTV-vX.Y.Z-<abi>.apk`），拷贝到设备后直接安装。
 
 ```bash
 # 或用 ADB 安装（USB / 局域网）
