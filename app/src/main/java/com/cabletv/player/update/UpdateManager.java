@@ -145,8 +145,7 @@ public class UpdateManager {
      */
     private synchronized UpdateStatus performCheck(Context appContext) {
         UpdateStatus previous = mStatus;
-        long versionAtStart = mStateVersion.get();
-        publish(UpdateStatus.checking());
+        long versionAtStart = publish(UpdateStatus.checking());
         UpdateStatus status;
         try {
             status = mChecker.check(AppVersion.code(appContext), android.os.Build.SUPPORTED_ABIS);
@@ -179,16 +178,18 @@ public class UpdateManager {
         return status;
     }
 
-    private void publish(final UpdateStatus status) {
+    long publish(final UpdateStatus status) {
+        long version = mStateVersion.incrementAndGet();
         mStatus = status;
         if (mListeners.isEmpty()) {
-            return;
+            return version;
         }
         mMainHandler.post(() -> {
             for (Listener listener : mListeners) {
                 listener.onUpdateStatusChanged(status);
             }
         });
+        return version;
     }
 
     // --- Download -------------------------------------------------------------------------

@@ -297,4 +297,34 @@ public class SettingsPanelTest {
         AppConfig.setUserAgent("");
         AppConfig.setUserAgentOverrideEnabled(false);
     }
+
+    @Test
+    public void selectBestLanIpv4_supportsEthernetAndPrefersLanOverVpnOrCellular() {
+        java.util.List<SettingsPanel.InterfaceAddressCandidate> wiredOnly = java.util.Collections.singletonList(
+                new SettingsPanel.InterfaceAddressCandidate("eth0", "192.168.1.88", true));
+        assertEquals("192.168.1.88", SettingsPanel.selectBestLanIpv4(wiredOnly));
+
+        java.util.List<SettingsPanel.InterfaceAddressCandidate> mixed = java.util.Arrays.asList(
+                new SettingsPanel.InterfaceAddressCandidate("tun0", "10.0.0.2", true),
+                new SettingsPanel.InterfaceAddressCandidate("rmnet_data0", "10.42.0.5", true),
+                new SettingsPanel.InterfaceAddressCandidate("wlan0", "192.168.31.12", true),
+                new SettingsPanel.InterfaceAddressCandidate("eth0", "192.168.31.10", true));
+        assertEquals("192.168.31.10", SettingsPanel.selectBestLanIpv4(mixed));
+
+        assertEquals(null, SettingsPanel.selectBestLanIpv4(java.util.Collections.emptyList()));
+    }
+
+    @Test
+    public void epgDisplayToggle_notifiesHostWhenChanged() {
+        AppConfig.setEpgDisplayEnabled(true);
+        mPanel.loadValues();
+        mConfigChanged = false;
+
+        ToggleSwitchView toggle = mPanel.findViewById(R.id.epg_display_toggle);
+        toggle.performClick();
+
+        assertFalse(AppConfig.isEpgDisplayEnabled());
+        assertTrue("toggling EPG display must notify the host", mConfigChanged);
+        AppConfig.setEpgDisplayEnabled(true);
+    }
 }

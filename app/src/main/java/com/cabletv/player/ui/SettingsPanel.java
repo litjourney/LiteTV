@@ -360,6 +360,7 @@ public class SettingsPanel extends android.widget.FrameLayout implements UpdateM
             AppConfig.setEpgDisplayEnabled(isChecked);
             Toast.makeText(getContext(), isChecked ? R.string.epg_display_enabled
                     : R.string.epg_display_disabled, Toast.LENGTH_SHORT).show();
+            mHost.onConfigurationChanged();
         });
         mSidebarOpacityGroup.setOnCheckedChangeListener((group, checkedId) -> {
             AppConfig.setSidebarOpacity(opacityOf(checkedId));
@@ -939,21 +940,115 @@ public class SettingsPanel extends android.widget.FrameLayout implements UpdateM
     }
 
     private String getLocalIpAddress() {
+        String ip = findLanIpv4Address();
+        if (ip != null) {
+            return ip;
+        }
         try {
             WifiManager wifiManager = (WifiManager) getContext().getApplicationContext()
                     .getSystemService(Context.WIFI_SERVICE);
             if (wifiManager != null && wifiManager.isWifiEnabled()) {
                 int ipInt = wifiManager.getConnectionInfo().getIpAddress();
-                return String.format("%d.%d.%d.%d",
-                        (ipInt & 0xff),
-                        (ipInt >> 8 & 0xff),
-                        (ipInt >> 16 & 0xff),
-                        (ipInt >> 24 & 0xff));
+                if (ipInt != 0) {
+                    return String.format(java.util.Locale.US, "%d.%d.%d.%d",
+                            (ipInt & 0xff),
+                            (ipInt >> 8 & 0xff),
+                            (ipInt >> 16 & 0xff),
+                            (ipInt >> 24 & 0xff));
+                }
             }
         } catch (Exception e) {
             Log.w(TAG, "Cannot read the Wi-Fi address", e);
         }
         return "127.0.0.1";
+    }
+
+    /**
+     * Finds the device's LAN IPv4 address across both Ethernet and Wi-Fi interfaces so wired TV
+     * boxes with Wi-Fi disabled show their real address rather than {@code 127.0.0.1}.
+     */
+    private static String findLanIpv4Address() {
+        try {
+            java.util.Enumeration<java.net.NetworkInterface> interfaces =
+                    java.net.NetworkInterface.getNetworkInterfaces();
+            if (interfaces == null) {
+                return null;
+            }
+            java.util.List<InterfaceAddressCandidate> candidates = new java.util.ArrayList<>();
+            while (interfaces.hasMoreElements()) {
+                java.net.NetworkInterface netIf = interfaces.nextElement();
+                if (!netIf.isUp() || netIf.isLoopback() || netIf.isVirtual()) {
+                    continue;
+                }
+                String name = netIf.getName() == null ? "" : netIf.getName();
+                java.util.Enumeration<java.net.InetAddress> addresses = netIf.getInetAddresses();
+                while (addresses.hasMoreElements()) {
+                    java.net.InetAddress addr = addresses.nextElement();
+                    if (addr instanceof java.net.Inet4Address
+                            && !addr.isLoopbackAddress()
+                            && !addr.isLinkLocalAddress()) {
+                        candidates.add(new InterfaceAddressCandidate(
+                                name, addr.getHostAddress(), addr.isSiteLocalAddress()));
+                    }
+                }
+            }
+            return selectBestLanIpv4(candidates);
+        } catch (Exception e) {
+            Log.w(TAG, "Cannot enumerate network interfaces", e);
+            return null;
+        }
+    }
+
+    static final class InterfaceAddressCandidate {
+        final String interfaceName;
+        final String hostAddress;
+        final boolean siteLocal;
+
+        InterfaceAddressCandidate(String interfaceName, String hostAddress, boolean siteLocal) {
+            this.interfaceName = interfaceName == null ? "" : interfaceName;
+            this.hostAddress = hostAddress;
+            this.siteLocal = siteLocal;
+        }
+    }
+
+    /**
+     * Picks the most likely LAN address: prefers site-local IPv4 on Ethernet/Wi-Fi over VPN/tun
+     * or cellular interfaces, falling back to any other valid non-loopback IPv4 address.
+     */
+    static String selectBestLanIpv4(java.util.List<InterfaceAddressCandidate> candidates) {
+        if (candidates == null || candidates.isEmpty()) {
+            return null;
+        }
+        String best = null;
+        int bestScore = Integer.MIN_VALUE;
+        for (InterfaceAddressCandidate c : candidates) {
+            if (c == null || c.hostAddress == null || c.hostAddress.isEmpty()
+                    || "0.0.0.0".equals(c.hostAddress)) {
+                continue;
+            }
+            int score = scoreCandidate(c);
+            if (score > bestScore) {
+                bestScore = score;
+                best = c.hostAddress;
+            }
+        }
+        return best;
+    }
+
+    private static int scoreCandidate(InterfaceAddressCandidate candidate) {
+        String name = candidate.interfaceName.toLowerCase(java.util.Locale.US);
+        int score = candidate.siteLocal ? 100 : 10;
+        if (name.startsWith("eth") || name.startsWith("en")) {
+            score += 30;
+        } else if (name.startsWith("wlan") || name.startsWith("wifi")) {
+            score += 20;
+        } else if (name.startsWith("tun") || name.startsWith("tap")
+                || name.startsWith("ppp") || name.startsWith("wg")
+                || name.startsWith("rmnet") || name.startsWith("ccmni")
+                || name.startsWith("docker") || name.startsWith("veth")) {
+            score -= 50;
+        }
+        return score;
     }
 
     @Override

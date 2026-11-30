@@ -54,8 +54,16 @@ public class AppConfig {
 
     /** Whether a change to these keys affects the guide. */
     public static boolean affectsGuide(java.util.Set<String> keys) {
-        return keys.contains(EPG_URL_KEY) || keys.contains(EPG_PREFERENCE_KEY)
-                || keys.contains(USER_AGENT_KEY);
+        return affectsGuideSource(keys) || keys.contains(USER_AGENT_KEY);
+    }
+
+    /**
+     * Whether a change to these keys replaces which EPG feed is used (requiring cached programmes
+     * from the previous feed to be discarded). Transport-only changes such as User-Agent do not
+     * invalidate already-cached programmes from the same feed.
+     */
+    public static boolean affectsGuideSource(java.util.Set<String> keys) {
+        return keys.contains(EPG_URL_KEY) || keys.contains(EPG_PREFERENCE_KEY);
     }
 
     /** Whether a change to these keys affects stream request headers (e.g. User-Agent). */
@@ -104,8 +112,8 @@ public class AppConfig {
     private static final String WEB_SERVER_ENABLED_KEY = "app_web_server_enabled";
     private static final String WEB_SERVER_PORT_KEY = "app_web_server_port";
     public static final String SIDEBAR_OPACITY_KEY = "app_sidebar_opacity";
-    private static final String M3U_FILE_PATH_KEY = "app_m3u_file_path";
-    private static final String EPG_DISPLAY_KEY = "app_epg_display_enabled";
+    public static final String M3U_FILE_PATH_KEY = "app_m3u_file_path";
+    public static final String EPG_DISPLAY_KEY = "app_epg_display_enabled";
     private static final String EPG_CACHE_VALIDITY_HOURS_KEY = "app_epg_cache_hours";
     private static final String LAST_CHANNEL_URL_KEY = "app_last_channel_url";
     private static final String FAVORITE_CHANNELS_KEY = "app_favorite_channels";

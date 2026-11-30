@@ -55,7 +55,6 @@ public class MainActivity extends Activity {
     // Tap and double-tap bookkeeping for the touch handler above.
     private long mLastVideoTapUpMs = 0;
     private final Runnable mSingleTapRunnable = this::handleVideoTap;
-    private final android.os.Handler mTapHandler = new android.os.Handler(android.os.Looper.getMainLooper());
     private final Runnable mTimeShiftTicker = this::tickTimeShiftBar;
     /** How far back the live time-shift bar may rewind when no EPG is known. */
     private static final long TIMESHIFT_NO_EPG_WINDOW_MS = 2 * 60 * 60 * 1000L;
@@ -199,7 +198,11 @@ public class MainActivity extends Activity {
         });
         rootView.addView(mTimeShiftBar, mTimeShiftBar.createBottomLayoutParams());
         if (mEpgManager != null) {
-            mEpgManager.addOnEpgUpdatedListener(() -> runOnUiThread(() -> refreshTimeShiftBar(false)));
+            mEpgManager.addOnEpgUpdatedListener(() -> runOnUiThread(() -> {
+                if (!mDestroyed) {
+                    refreshTimeShiftBar(false);
+                }
+            }));
         }
 
         // The replay badge: a corner mark, so a paused viewer coming back to the television can
@@ -367,14 +370,12 @@ public class MainActivity extends Activity {
         // Set up audio manager for volume control
         setVolumeControlStream(AudioManager.STREAM_MUSIC);
 
-        // The web page's settings arrive through AppConfig's change bus, the same path the
-        // settings panel uses. Only the uploaded playlist file needs a direct callback, because
-        // the file is written before its path is stored.
+        // Route uploaded playlist callbacks through the debounced settings bus so the upload's
+        // AppConfig.setM3uFilePath() write and this callback collapse into one reload instead of
+        // reloading the playlist and restarting playback twice.
         ConfigWebServer.setConfigChangeListener(newPath -> {
-            Log.d(TAG, "Uploaded playlist stored, reloading channels");
-            if (mChannelRepository != null) {
-                mChannelRepository.reload();
-            }
+            Log.d(TAG, "Uploaded playlist stored, scheduling debounced reload");
+            onSettingsChanged(java.util.Collections.singleton(AppConfig.M3U_FILE_PATH_KEY));
         });
         if (AppConfig.isWebServerEnabled()) {
             ConfigWebServer.startServer(this);
@@ -655,16 +656,7 @@ public class MainActivity extends Activity {
 
     /** The programme covering a moment, or null when the guide does not reach that far. */
     private EpgManager.Program programAt(Channel channel, long timeMs) {
-        List<EpgManager.Program> programs = mEpgManager.getAllPrograms(channel);
-        if (programs == null) {
-            return null;
-        }
-        for (EpgManager.Program program : programs) {
-            if (program != null && timeMs >= program.startTime && timeMs < program.endTime) {
-                return program;
-            }
-        }
-        return null;
+        return mEpgManager.getProgramAt(channel, timeMs);
     }
 
     /** The left edge of the live time-shift window: today's programme or a fixed lookback. */
@@ -749,6 +741,7 @@ public class MainActivity extends Activity {
             active = false;
             channel = null;
             program = null;
+            streamStartMs = 0;
             playheadMs = 0;
             windowStartMs = 0;
             windowEndMs = 0;
@@ -787,6 +780,8 @@ public class MainActivity extends Activity {
         mTimeShiftBar.setChannelInfo(channel.name, mCurrentChannelIndex + 1,
                 mCurrentUrlIndex + 1, channel.urlCount(), channel.logo);
 
+        boolean overlayOpen = mChannelListVisible
+                || (mSettingsPanel != null && mSettingsPanel.isPanelVisible());
         if (mCatchup.active && mCatchup.program != null) {
             EpgManager.Program prog = mCatchup.program;
             long start = prog.startTime;
@@ -801,8 +796,10 @@ public class MainActivity extends Activity {
             mTimeShiftBar.setLiveMode(false, now);
             mTimeShiftBar.setWindow(start, end, playhead);
             mTimeShiftBar.setPrograms(timelineSegments(channel, start, end));
-            mTimeShiftBar.show();
-            startTimeShiftTicker();
+            if (!overlayOpen) {
+                mTimeShiftBar.show();
+                startTimeShiftTicker();
+            }
             return;
         }
 
@@ -825,23 +822,22 @@ public class MainActivity extends Activity {
             mTimeShiftBar.setWindow(start, end, now);
         }
 
-        if (forceShow) {
+        if (forceShow && !overlayOpen) {
             mTimeShiftBar.show();
             startTimeShiftTicker();
         }
     }
 
+    /** Hides the bottom HUD whenever a full-height overlay (channel list / settings) opens. */
+    private void hideTimeShiftBarForOverlay() {
+        stopTimeShiftTicker();
+        if (mTimeShiftBar != null) {
+            mTimeShiftBar.hide();
+        }
+    }
+
     private EpgManager.Program getProgramAfter(Channel channel, long timeMs) {
-        List<EpgManager.Program> programs = mEpgManager.getAllPrograms(channel);
-        if (programs == null || programs.isEmpty()) {
-            return null;
-        }
-        for (EpgManager.Program program : programs) {
-            if (program != null && program.startTime >= timeMs) {
-                return program;
-            }
-        }
-        return null;
+        return mEpgManager.getProgramAfter(channel, timeMs);
     }
 
     /**
@@ -1644,6 +1640,7 @@ public class MainActivity extends Activity {
         }
         // Always refresh when opening menu to show current channel and program
         if (mChannelListComponent != null) {
+            hideTimeShiftBarForOverlay();
             // The viewer may have changed the opacity in the settings since the menu was built
             mChannelListComponent.applyOpacity();
             mChannelListComponent.setCurrentChannel(mCurrentChannelIndex);
@@ -1678,14 +1675,14 @@ public class MainActivity extends Activity {
      */
     private void onVideoTapUp() {
         long now = android.os.SystemClock.uptimeMillis();
-        mTapHandler.removeCallbacks(mSingleTapRunnable);
+        mMainHandler.removeCallbacks(mSingleTapRunnable);
         if (now - mLastVideoTapUpMs <= android.view.ViewConfiguration.getDoubleTapTimeout()) {
             mLastVideoTapUpMs = 0;
             handleSourceSwitch();
             return;
         }
         mLastVideoTapUpMs = now;
-        mTapHandler.postDelayed(mSingleTapRunnable,
+        mMainHandler.postDelayed(mSingleTapRunnable,
                 android.view.ViewConfiguration.getDoubleTapTimeout() + 10);
     }
 
@@ -1708,6 +1705,7 @@ public class MainActivity extends Activity {
         if (mSettingsPanel.isPanelVisible()) {
             mSettingsPanel.hidePanel();
         } else {
+            hideTimeShiftBarForOverlay();
             mSettingsPanel.showPanel();
         }
     }
@@ -1981,6 +1979,7 @@ public class MainActivity extends Activity {
         updateCatchupBadge();
         if (mChannelListComponent != null) {
             mChannelListComponent.applyOpacity();
+            mChannelListComponent.applyEpgDisplayPreference();
         }
         if (mTimeShiftBar != null) {
             mTimeShiftBar.applyOpacity();
@@ -2029,12 +2028,26 @@ public class MainActivity extends Activity {
             }
         }
         if (epg && mEpgManager != null) {
-            Log.d(TAG, "Guide settings changed, reloading the guide");
-            mEpgManager.onEpgSourceChanged();
-            Channel current = mChannelRepository.getChannel(mCurrentChannelIndex);
-            if (current != null) {
-                mEpgManager.loadEpg(current);
+            if (AppConfig.affectsGuideSource(keys)) {
+                Log.d(TAG, "Guide source settings changed, reloading the guide");
+                mEpgManager.onEpgSourceChanged();
+                Channel current = mChannelRepository.getChannel(mCurrentChannelIndex);
+                if (current != null) {
+                    mEpgManager.loadEpg(current);
+                }
+            } else {
+                // Only transport settings (User-Agent) changed: preserve the 7-day rolling cache
+                // when data is already loaded, and retry immediately if previous fetches failed.
+                Log.d(TAG, "Guide transport settings changed, refreshing if empty");
+                mEpgManager.onTransportChanged();
+                Channel current = mChannelRepository.getChannel(mCurrentChannelIndex);
+                if (current != null) {
+                    mEpgManager.loadEpg(current);
+                }
             }
+        }
+        if (keys.contains(AppConfig.EPG_DISPLAY_KEY) && mChannelListComponent != null) {
+            mChannelListComponent.applyEpgDisplayPreference();
         }
         if (keys.contains(AppConfig.SIDEBAR_OPACITY_KEY)) {
             if (mChannelListComponent != null) {
@@ -2051,8 +2064,13 @@ public class MainActivity extends Activity {
     protected void onPause() {
         super.onPause();
         stopTimeShiftTicker();
-        // Leaving mid-press must not turn into a favourite once we are no longer on screen
+        // Leaving mid-press or mid-seek must not trigger actions once we are no longer on screen.
         mMainHandler.removeCallbacks(mOkLongPressRunnable);
+        mMainHandler.removeCallbacks(mSeekRateRunnable);
+        mMainHandler.removeCallbacks(mSeekLongPressRunnable);
+        mMainHandler.removeCallbacks(mSingleTapRunnable);
+        mSeekPressActive = false;
+        mSeekLongPressFired = false;
         if (mVideoView != null) {
             mVideoView.pause();
         }
@@ -2061,10 +2079,13 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         mDestroyed = true;
-        mMainHandler.removeCallbacks(mReconnectRunnable);
-        mMainHandler.removeCallbacks(mNumberCommitRunnable);
-        mMainHandler.removeCallbacks(mOkLongPressRunnable);
-        stopTimeShiftTicker();
+        // Remove all pending UI callbacks (reconnect, number input, seek acceleration, settings
+        // debounce, tap detection, tickers) so nothing runs after the Activity is torn down.
+        mMainHandler.removeCallbacksAndMessages(null);
+        if (mSettingsPanel != null) {
+            // Detach from the process-scoped UpdateManager singleton even if destroyed while open.
+            mSettingsPanel.detachFromUpdater();
+        }
         // The web server keeps its listener in a static field; leaving ours there would leak
         // this Activity for the whole process lifetime.
         ConfigWebServer.setConfigChangeListener(null);

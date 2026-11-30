@@ -354,6 +354,14 @@ public class ChannelListComponent extends FrameLayout implements IControlCompone
         }
     }
 
+    /** Applies changes to the "show EPG in channel list" setting immediately. */
+    public void applyEpgDisplayPreference() {
+        if (mAdapter != null) {
+            mAdapter.notifyDataSetChanged();
+        }
+        refreshProgramListForCurrentSelection();
+    }
+
     /** Rebuilds both columns after the playlist changed. */
     public void refreshChannels(int currentChannelIndex) {
         mCurrentChannelIndex = currentChannelIndex;
@@ -456,6 +464,10 @@ public class ChannelListComponent extends FrameLayout implements IControlCompone
     }
 
     private void refreshProgramListForCurrentSelection() {
+        if (!AppConfig.isEpgDisplayEnabled()) {
+            hideProgramList();
+            return;
+        }
         Channel selectedChannel = getSelectedChannel();
         if (selectedChannel == null || mEpgManager == null || mProgramListContainer == null) {
             return;

@@ -196,17 +196,21 @@ public class EpgManager {
         if (key == null) {
             return;
         }
-        List<Program> existing = mProgramsByChannel.get(key);
-        if (existing != null && !existing.isEmpty()) {
-            return;
-        }
         List<String> epgUrls = AppConfig.resolveEpgUrls();
         if (epgUrls.isEmpty()) {
             return;
         }
         if (detectEpgSourceType(epgUrls.get(0)) == EpgSourceType.DIYP) {
+            String todayKey = EpgCache.dayKey(System.currentTimeMillis());
+            if (!needsDiypFetch(key, todayKey)) {
+                return;
+            }
             loadDiypChannel(channel, epgUrls.get(0), key);
         } else {
+            List<Program> existing = mProgramsByChannel.get(key);
+            if (mBulkLoadDone && existing != null && !existing.isEmpty()) {
+                return;
+            }
             ensureBulkLoad(epgUrls);
         }
     }
@@ -226,6 +230,25 @@ public class EpgManager {
         }
     }
 
+    /**
+     * Transport headers (e.g. User-Agent) changed without changing the EPG source itself. Keeps
+     * any already-cached rolling guide intact, while immediately lifting retry backoff and retrying
+     * if nothing has loaded yet (e.g. when the previous fetch was blocked by User-Agent checks).
+     */
+    public void onTransportChanged() {
+        mBulkRetryAfter = 0;
+        if (!mProgramsByChannel.isEmpty()) {
+            return;
+        }
+        mBulkLoadDone = false;
+        List<String> epgUrls = AppConfig.resolveEpgUrls();
+        if (!epgUrls.isEmpty()
+                && detectEpgSourceType(epgUrls.get(0)) != EpgSourceType.DIYP
+                && !mKnownChannels.isEmpty()) {
+            ensureBulkLoad(epgUrls);
+        }
+    }
+
     /** Stops all pending EPG work. Call from the owning Activity's onDestroy(). */
     public void shutdown() {
         mListeners.clear();
@@ -235,27 +258,64 @@ public class EpgManager {
     // ---------------------------------------------------------------- queries
 
     public Program getCurrentProgram(Channel channel) {
-        List<Program> programs = programsFor(channel);
-        long now = System.currentTimeMillis();
-        for (Program program : programs) {
-            if (now >= program.startTime && now < program.endTime) {
+        return getProgramAt(channel, System.currentTimeMillis());
+    }
+
+    /** Returns the programme covering {@code timeMs} via O(log N) binary search, or null. */
+    public Program getProgramAt(Channel channel, long timeMs) {
+        return findProgramAt(programsFor(channel), timeMs);
+    }
+
+    public Program getNextProgram(Channel channel) {
+        return findFirstProgramStartingAfter(programsFor(channel), System.currentTimeMillis(), false);
+    }
+
+    /** Returns the first programme starting at or after {@code timeMs} via O(log N) binary search. */
+    public Program getProgramAfter(Channel channel, long timeMs) {
+        return findFirstProgramStartingAfter(programsFor(channel), timeMs, true);
+    }
+
+    /** Package-visible for unit tests. Expects {@code sorted} ordered ascending by startTime. */
+    static Program findProgramAt(List<Program> sorted, long timeMs) {
+        if (sorted == null || sorted.isEmpty()) {
+            return null;
+        }
+        int upper = firstIndexAfter(sorted, timeMs, false);
+        // Check from the last programme starting <= timeMs backwards (typically hits on step 0;
+        // bounded short lookback handles rare overlapping guide entries while staying O(log N)).
+        int floor = Math.max(0, upper - 4);
+        for (int i = upper - 1; i >= floor; i--) {
+            Program program = sorted.get(i);
+            if (program != null && timeMs >= program.startTime && timeMs < program.endTime) {
                 return program;
-            }
-            if (program.startTime > now) {
-                break; // sorted by start time: nothing later can contain "now"
             }
         }
         return null;
     }
 
-    public Program getNextProgram(Channel channel) {
-        long now = System.currentTimeMillis();
-        for (Program program : programsFor(channel)) {
-            if (program.startTime > now) {
-                return program;
+    /** Package-visible for unit tests. Finds first programme with startTime > (>= if inclusive) timeMs. */
+    static Program findFirstProgramStartingAfter(List<Program> sorted, long timeMs, boolean inclusive) {
+        if (sorted == null || sorted.isEmpty()) {
+            return null;
+        }
+        int index = firstIndexAfter(sorted, timeMs, inclusive);
+        return index < sorted.size() ? sorted.get(index) : null;
+    }
+
+    private static int firstIndexAfter(List<Program> sorted, long timeMs, boolean inclusive) {
+        int low = 0;
+        int high = sorted.size();
+        while (low < high) {
+            int mid = (low + high) >>> 1;
+            long start = sorted.get(mid).startTime;
+            boolean before = inclusive ? (start < timeMs) : (start <= timeMs);
+            if (before) {
+                low = mid + 1;
+            } else {
+                high = mid;
             }
         }
-        return null;
+        return low;
     }
 
     public List<Program> getAllPrograms(Channel channel) {
@@ -316,7 +376,7 @@ public class EpgManager {
     // ------------------------------------------------------------ bulk loading
 
     private void ensureBulkLoad(final List<String> epgUrls) {
-        if (mBulkLoadDone || mBulkLoadQueued) {
+        if (mBulkLoadDone || mBulkLoadQueued || mKnownChannels.isEmpty()) {
             return;
         }
         if (System.currentTimeMillis() < mBulkRetryAfter) {
@@ -326,14 +386,22 @@ public class EpgManager {
         mBulkLoadQueued = true;
         submit(() -> {
             boolean loaded = false;
+            boolean skippedNoChannels = false;
             try {
-                loaded = runBulkLoad(epgUrls);
+                if (mKnownChannels.isEmpty()) {
+                    Log.d(TAG, "No known channels yet, skipping EPG load");
+                    skippedNoChannels = true;
+                } else {
+                    loaded = runBulkLoad(epgUrls);
+                }
             } catch (Exception e) {
                 Log.e(TAG, "EPG load failed: " + e.getMessage(), e);
             } finally {
                 mBulkLoadQueued = false;
                 mBulkLoadDone = loaded;
-                mBulkRetryAfter = loaded ? 0 : System.currentTimeMillis() + BULK_RETRY_DELAY_MS;
+                if (!skippedNoChannels) {
+                    mBulkRetryAfter = loaded ? 0 : System.currentTimeMillis() + BULK_RETRY_DELAY_MS;
+                }
                 notifyEpgUpdated();
             }
         });
@@ -347,7 +415,11 @@ public class EpgManager {
             return false;
         }
 
-        if (mCache.isFresh(AppConfig.getEpgCacheValidityHours()) && loadCacheIntoMemory()) {
+        boolean fresh = mCache.isFresh(AppConfig.getEpgCacheValidityHours());
+        // Always hydrate the rolling 7-day history from disk before a refresh so yesterday's
+        // programmes survive mergeBulkParse() instead of being wiped when a new day starts.
+        boolean cacheLoaded = !mProgramsByChannel.isEmpty() || loadCacheIntoMemory();
+        if (fresh && cacheLoaded) {
             Log.d(TAG, "Using cached EPG, no download needed");
             return true;
         }
@@ -400,27 +472,35 @@ public class EpgManager {
         }
         for (Map.Entry<String, List<Program>> entry : parsed.entrySet()) {
             String channelKey = entry.getKey();
-            List<Program> existing = mProgramsByChannel.get(channelKey);
-            List<Program> kept = new ArrayList<>();
-            if (existing != null) {
-                for (Program program : existing) {
-                    if (!coveredDays.contains(EpgCache.dayKey(program.startTime))) {
-                        kept.add(program); // from earlier fetches, not in this feed: keep
-                    }
-                }
-            }
-            kept.addAll(entry.getValue());
-            normalizeProgramList(kept);
-            mProgramsByChannel.put(channelKey, kept);
+            List<Program> merged = mergeChannelPrograms(
+                    mProgramsByChannel.get(channelKey), entry.getValue(), coveredDays);
+            mProgramsByChannel.put(channelKey, Collections.unmodifiableList(merged));
             for (String day : coveredDays) {
-                Map<String, Long> channelsOfDay = mFetchedDays.get(day);
-                if (channelsOfDay == null) {
-                    channelsOfDay = new HashMap<>();
-                    mFetchedDays.put(day, channelsOfDay);
-                }
-                channelsOfDay.put(channelKey, now);
+                markFetchedDay(day, channelKey, now);
             }
         }
+    }
+
+    /**
+     * Merges newly fetched programmes for one channel into its existing rolling list: programmes
+     * falling on any day in {@code coveredDays} are replaced by {@code incoming}, while earlier
+     * days are kept intact. Package-visible so unit tests can verify multi-day retention directly.
+     */
+    static List<Program> mergeChannelPrograms(List<Program> existing, List<Program> incoming,
+                                              Set<String> coveredDays) {
+        List<Program> kept = new ArrayList<>();
+        if (existing != null) {
+            for (Program program : existing) {
+                if (!coveredDays.contains(EpgCache.dayKey(program.startTime))) {
+                    kept.add(program);
+                }
+            }
+        }
+        if (incoming != null) {
+            kept.addAll(incoming);
+        }
+        normalizeProgramList(kept);
+        return kept;
     }
 
     /** Reads the cache into memory. Returns true if anything was found. Runs on the EPG thread. */
@@ -437,7 +517,9 @@ public class EpgManager {
             }
         }
         mFetchedDays.clear();
-        mFetchedDays.putAll(cached.fetchedDays);
+        for (Map.Entry<String, Map<String, Long>> dayEntry : cached.fetchedDays.entrySet()) {
+            mFetchedDays.put(dayEntry.getKey(), new ConcurrentHashMap<>(dayEntry.getValue()));
+        }
         Log.d(TAG, "✓ EPG cache loaded for " + cached.programsByChannel.size() + " channels");
         notifyEpgUpdated();
         return true;
@@ -751,21 +833,50 @@ public class EpgManager {
 
     // ------------------------------------------------------------------- DIYP
 
+    /**
+     * True when DIYP still needs to fetch {@code todayKey} for {@code channelKey}. Checking only
+     * whether {@code mProgramsByChannel} is non-empty missed day rollovers because yesterday's
+     * rolling cache remained in memory.
+     */
+    boolean needsDiypFetch(String channelKey, String todayKey) {
+        List<Program> existing = mProgramsByChannel.get(channelKey);
+        if (existing == null || existing.isEmpty()) {
+            return true;
+        }
+        Map<String, Long> channelsOfDay = mFetchedDays.get(todayKey);
+        return channelsOfDay == null || !channelsOfDay.containsKey(channelKey);
+    }
+
     private void loadDiypChannel(final Channel channel, final String baseUrl, final String key) {
         if (!mPendingDiypKeys.add(key)) {
             return;
         }
         submit(() -> {
             try {
+                String todayKey = EpgCache.dayKey(System.currentTimeMillis());
+                // Re-check on the EPG thread: a startup loadCacheIntoMemory() queued ahead of this
+                // task may have just populated today's programmes from disk.
+                if (!needsDiypFetch(key, todayKey)) {
+                    return;
+                }
                 List<Program> programs = fetchDiypPrograms(channel, baseUrl);
                 if (programs.isEmpty()) {
                     Log.d(TAG, "DIYP returned no programmes for " + channel.name);
                     return;
                 }
-                mProgramsByChannel.put(key, Collections.unmodifiableList(programs));
-                // Record the fetched day so the rolling window knows this channel has data for it.
+                Set<String> coveredDays = new HashSet<>();
+                for (Program program : programs) {
+                    coveredDays.add(EpgCache.dayKey(program.startTime));
+                }
+                coveredDays.add(todayKey);
+                List<Program> merged = mergeChannelPrograms(
+                        mProgramsByChannel.get(key), programs, coveredDays);
+                mProgramsByChannel.put(key, Collections.unmodifiableList(merged));
+                // Record every fetched day so the rolling window survives across days.
                 long now = System.currentTimeMillis();
-                markFetchedDay(EpgCache.dayKey(now), key, now);
+                for (String day : coveredDays) {
+                    markFetchedDay(day, key, now);
+                }
                 Log.d(TAG, "✓ DIYP EPG: " + programs.size() + " programmes for " + channel.name);
                 // Rewriting the whole cache after every single channel would mean one full write
                 // per channel while the user browses the list.
@@ -785,8 +896,11 @@ public class EpgManager {
     private void markFetchedDay(String dayKey, String channelKey, long fetchedAt) {
         Map<String, Long> channelsOfDay = mFetchedDays.get(dayKey);
         if (channelsOfDay == null) {
-            channelsOfDay = new HashMap<>();
-            mFetchedDays.put(dayKey, channelsOfDay);
+            channelsOfDay = new ConcurrentHashMap<>();
+            Map<String, Long> raced = mFetchedDays.putIfAbsent(dayKey, channelsOfDay);
+            if (raced != null) {
+                channelsOfDay = raced;
+            }
         }
         channelsOfDay.put(channelKey, fetchedAt);
     }

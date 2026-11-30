@@ -31,12 +31,15 @@ public class ChannelRepository {
     private static final String CACHE_FILE = "playlist.m3u";
     private static final int CONNECT_TIMEOUT_MS = 8000;
     private static final int READ_TIMEOUT_MS = 8000;
+    private static final int MAX_REDIRECTS = 5;
     private static final int MAX_PLAYLIST_BYTES = 8 * 1024 * 1024;
 
     private final Context mContext;
     private final Handler mMainHandler = new Handler(Looper.getMainLooper());
     private final List<OnChannelsChangedListener> mListeners = new CopyOnWriteArrayList<>();
     private final AtomicBoolean mLoading = new AtomicBoolean(false);
+    /** Set whenever reload() is called while another load is already running so changes are never dropped. */
+    private final AtomicBoolean mReloadPending = new AtomicBoolean(false);
     private final File mCacheFile;
 
     private volatile List<ChannelGroup> mChannels = Collections.emptyList();
@@ -89,17 +92,25 @@ public class ChannelRepository {
     }
 
     public void reload() {
+        mReloadPending.set(true);
         if (!mLoading.compareAndSet(false, true)) {
-            Log.d(TAG, "reload() ignored: a load is already in progress");
+            Log.d(TAG, "reload() queued: a load is already in progress");
             return;
         }
         new Thread(() -> {
             try {
-                loadBlocking();
+                while (mReloadPending.getAndSet(false)) {
+                    loadBlocking();
+                }
             } catch (Throwable t) {
                 Log.e(TAG, "Unexpected error loading channels", t);
             } finally {
                 mLoading.set(false);
+                // If another reload() arrived between the loop exit and clearing mLoading,
+                // schedule it now so the newest configuration is never silently lost.
+                if (mReloadPending.get()) {
+                    reload();
+                }
             }
         }, "channel-reload").start();
     }
@@ -207,31 +218,65 @@ public class ChannelRepository {
         notifyListeners();
     }
 
-    private String loadFromUrl(String urlString) throws IOException {
-        HttpURLConnection connection = (HttpURLConnection) new URL(urlString).openConnection();
-        try {
-            connection.setRequestMethod("GET");
-            connection.setConnectTimeout(CONNECT_TIMEOUT_MS);
-            connection.setReadTimeout(READ_TIMEOUT_MS);
-            connection.setInstanceFollowRedirects(true);
-            String userAgent = AppConfig.getUserAgent();
-            if (!TextUtils.isEmpty(userAgent)) {
-                connection.setRequestProperty("User-Agent", userAgent);
+    /** Package-visible so unit tests can exercise redirect handling directly. */
+    String loadFromUrl(String urlString) throws IOException {
+        String current = urlString;
+        for (int redirect = 0; redirect <= MAX_REDIRECTS; redirect++) {
+            URL url = new URL(current);
+            requireHttpScheme(url);
+            HttpURLConnection connection = (HttpURLConnection) url.openConnection();
+            try {
+                connection.setRequestMethod("GET");
+                connection.setConnectTimeout(CONNECT_TIMEOUT_MS);
+                connection.setReadTimeout(READ_TIMEOUT_MS);
+                // Follow redirects manually: Java's built-in redirect handling silently refuses
+                // http -> https (and https -> http) hops, which breaks many subscription short URLs.
+                connection.setInstanceFollowRedirects(false);
+                String userAgent = AppConfig.getUserAgent();
+                if (!TextUtils.isEmpty(userAgent)) {
+                    connection.setRequestProperty("User-Agent", userAgent);
+                }
+                if (connection instanceof javax.net.ssl.HttpsURLConnection) {
+                    // The updater and the guide already extend the trust store for old Android
+                    // releases; a playlist served from a modern host needs the same treatment, or
+                    // the download fails on a certificate the device has never heard of.
+                    com.cabletv.player.util.TlsCompat.applyTo(
+                            (javax.net.ssl.HttpsURLConnection) connection);
+                }
+                int code = connection.getResponseCode();
+                if (isRedirect(code)) {
+                    String location = connection.getHeaderField("Location");
+                    if (location == null || location.isEmpty()) {
+                        throw new IOException("Redirect without Location header");
+                    }
+                    current = resolveRedirectUrl(url, location);
+                    continue;
+                }
+                if (code != HttpURLConnection.HTTP_OK) {
+                    throw new IOException("HTTP " + code);
+                }
+                return decode(readAll(connection.getInputStream()));
+            } finally {
+                connection.disconnect();
             }
-            if (connection instanceof javax.net.ssl.HttpsURLConnection) {
-                // The updater and the guide already extend the trust store for old Android
-                // releases; a playlist served from a modern host needs the same treatment, or the
-                // download fails on a certificate the device has never heard of.
-                com.cabletv.player.util.TlsCompat.applyTo(
-                        (javax.net.ssl.HttpsURLConnection) connection);
-            }
-            int code = connection.getResponseCode();
-            if (code != HttpURLConnection.HTTP_OK) {
-                throw new IOException("HTTP " + code);
-            }
-            return decode(readAll(connection.getInputStream()));
-        } finally {
-            connection.disconnect();
+        }
+        throw new IOException("Too many redirects");
+    }
+
+    static boolean isRedirect(int code) {
+        return code == 301 || code == 302 || code == 303 || code == 307 || code == 308;
+    }
+
+    static String resolveRedirectUrl(URL base, String location) throws IOException {
+        URL next = new URL(base, location);
+        requireHttpScheme(next);
+        return next.toString();
+    }
+
+    private static void requireHttpScheme(URL url) throws IOException {
+        String protocol = url.getProtocol();
+        if (!"http".equalsIgnoreCase(protocol) && !"https".equalsIgnoreCase(protocol)) {
+            throw new IOException("Unsupported URL scheme: " + protocol);
         }
     }
 
